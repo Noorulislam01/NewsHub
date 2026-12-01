@@ -42,6 +42,15 @@ export default function App() {
   const [draftPreferences, setDraftPreferences] = useState(preferences);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [activeTab, setActiveTab] = useState(getInitialTab);
+  const startupRefreshPolicy = useRef(null);
+  if (startupRefreshPolicy.current === null) {
+    const navigationType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type;
+    const browserReload = navigationType === 'reload';
+    startupRefreshPolicy.current = {
+      news: !browserReload || activeTab === 'home',
+      research: !browserReload || activeTab === 'research'
+    };
+  }
   const [newsSearchOpen, setNewsSearchOpen] = useState(false);
   const [newsSearchDraft, setNewsSearchDraft] = useState('');
   const [newsSearch, setNewsSearch] = useState('');
@@ -74,7 +83,7 @@ export default function App() {
   const savedNewsGroups = savedNewsArticles.map(main => ({ main, others: [] }));
   const feed = useNewsFeed(preferences, newsSearch, savedArticles, activeTab === 'library');
   useEffect(() => {
-    if (initialNewsRefreshStarted.current) return;
+    if (!startupRefreshPolicy.current.news || initialNewsRefreshStarted.current) return;
     initialNewsRefreshStarted.current = true;
     feed.reload(true);
   }, [feed.reload]);
@@ -487,7 +496,7 @@ export default function App() {
         <ResearchPapersPage
           hidden={activeTab !== 'research'}
           enabled={activeTab === 'research'}
-          refreshOnMount
+          refreshOnMount={startupRefreshPolicy.current.research}
           savedArticles={savedArticles}
           readKeys={readLibrary.readKeys}
           canSave={Boolean(auth.user)}
