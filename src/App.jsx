@@ -487,6 +487,7 @@ export default function App() {
         <ResearchPapersPage
           hidden={activeTab !== 'research'}
           enabled={activeTab === 'research'}
+          refreshOnMount
           savedArticles={savedArticles}
           readKeys={readLibrary.readKeys}
           canSave={Boolean(auth.user)}

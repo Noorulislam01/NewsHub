@@ -239,7 +239,7 @@ function PaperCard({ paper, savedArticles, readKeys, canSave, onSave, onToggleRe
   );
 }
 
-export default function ResearchPapersPage({ hidden = false, enabled = true, mode = 'browse', savedArticles = [], readKeys = new Set(), canSave = false, onSave, onToggleRead, onRequireLogin }) {
+export default function ResearchPapersPage({ hidden = false, enabled = true, refreshOnMount = false, mode = 'browse', savedArticles = [], readKeys = new Set(), canSave = false, onSave, onToggleRead, onRequireLogin }) {
   const libraryMode = mode === 'library';
   const titleId = libraryMode ? 'librarySectionTitle' : 'researchTitle';
   const persistentCache = useRef(null);
@@ -258,6 +258,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, mod
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [searchOpen, setSearchOpen] = useState(false);
+  const initialRefreshPending = useRef(refreshOnMount);
   const fetchedKeys = useRef(new Set(Object.keys(cachedEntries)));
   const inFlightKeys = useRef(new Set());
   const requestControllers = useRef(new Map());
@@ -281,7 +282,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, mod
   }, [subject, query, libraryMode]);
 
   useEffect(() => {
-    if (!enabled || libraryMode) {
+    if (!enabled || libraryMode || initialRefreshPending.current) {
       return undefined;
     }
     const requestKey = researchRequestKey(subject, query);
@@ -384,6 +385,17 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, mod
       setRefreshingAll(false);
     }
   }
+
+  useEffect(() => {
+    if (!refreshOnMount || libraryMode) return undefined;
+    // Defer until after mount so StrictMode's development cleanup can cancel
+    // the first scheduled refresh before it starts.
+    const timer = window.setTimeout(() => {
+      initialRefreshPending.current = false;
+      void refreshAllResearch();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const displayedPapers = libraryMode
     ? savedArticles.filter(article => article.kind === 'research').map(article => ({ ...savedArticleToPaper(article), article }))
