@@ -10,7 +10,10 @@ const SUBJECTS = [
   { id: 'all', label: 'All research' },
   { id: 'health', label: 'Health' },
   { id: 'physics', label: 'Physics' },
-  { id: 'biology', label: 'Biology' }
+  { id: 'biology', label: 'Biology' },
+  { id: 'psychology', label: 'Psychology' },
+  { id: 'philosophy', label: 'Philosophy' },
+  { id: 'behavior', label: 'Human behavior' }
 ];
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50];
 const DEFAULT_PAGE_SIZE = 20;
@@ -260,6 +263,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [searchOpen, setSearchOpen] = useState(false);
   const initialRefreshPending = useRef(refreshOnMount);
+  const initialRefreshStarted = useRef(false);
   const fetchedKeys = useRef(new Set(Object.keys(cachedEntries)));
   const inFlightKeys = useRef(new Set());
   const requestControllers = useRef(new Map());
@@ -269,7 +273,6 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   currentRequestKeyRef.current = currentRequestKey;
   const loading = subjectLoading || refreshingAll;
   const papers = papersBySubject[currentRequestKey] || [];
-  const unavailable = unavailableBySubject[currentRequestKey] || [];
   const error = errorsBySubject[currentRequestKey] || '';
 
   useEffect(() => () => requestControllers.current.forEach(controller => controller.abort()), []);
@@ -292,8 +295,15 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
       return undefined;
     }
     if (inFlightKeys.current.has(requestKey)) {
-      setSubjectLoading(true);
-      return undefined;
+      const activeController = requestControllers.current.get(requestKey);
+      if (activeController && !activeController.signal.aborted) {
+        setSubjectLoading(true);
+        return undefined;
+      }
+      // React Strict Mode can abort an in-flight request during its development
+      // effect replay. Clear that stale entry so the replay can start a fresh one.
+      inFlightKeys.current.delete(requestKey);
+      requestControllers.current.delete(requestKey);
     }
     const controller = new AbortController();
     requestControllers.current.set(requestKey, controller);
@@ -318,10 +328,8 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
         if (requestControllers.current.get(requestKey) === controller) {
           requestControllers.current.delete(requestKey);
           inFlightKeys.current.delete(requestKey);
-          if (!controller.signal.aborted) {
-            fetchedKeys.current.add(requestKey);
-            if (currentRequestKey === requestKey) setSubjectLoading(false);
-          }
+          if (!controller.signal.aborted) fetchedKeys.current.add(requestKey);
+          if (currentRequestKey === requestKey) setSubjectLoading(false);
         }
       });
   }, [subject, query, enabled, libraryMode]);
@@ -393,15 +401,16 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   }
 
   useEffect(() => {
-    if (!refreshOnMount || libraryMode) return undefined;
+    if (!refreshOnMount || libraryMode || initialRefreshStarted.current) return undefined;
     // Defer until after mount so StrictMode's development cleanup can cancel
     // the first scheduled refresh before it starts.
     const timer = window.setTimeout(() => {
+      initialRefreshStarted.current = true;
       initialRefreshPending.current = false;
       void refreshAllResearch();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [enabled, libraryMode, refreshOnMount]);
 
   const displayedPapers = libraryMode
     ? savedArticles.filter(article => article.kind === 'research').map(article => ({ ...savedArticleToPaper(article), article }))
@@ -453,10 +462,13 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
       </nav>}
 
       {!libraryMode && refreshingAll && refreshProgress && <p className="note info research-refresh-progress" role="status" aria-live="polite">Updating research… {refreshProgress.completed}/{refreshProgress.total} categories checked</p>}
-      {!libraryMode && unavailable.length > 0 && <p className="research-source-note" role="status">Some sources are unavailable: {unavailable.join(', ')}.</p>}
-      {!libraryMode && error && <div className="research-state research-error" role="alert"><p>{error}</p><button className="btn" type="button" onClick={refreshAllResearch}>Try again</button></div>}
       {!libraryMode && loading && !refreshingAll && papers.length === 0 && <div className="research-state" role="status">Loading research papers…</div>}
-      {!libraryMode && !loading && !error && papers.length === 0 && <div className="research-state"><h2>No papers found</h2><p>Try another search or subject.</p></div>}
+      {!libraryMode && error && papers.length > 0 && <p className="research-source-note" role="status">Showing available papers. Some sources could not be refreshed.</p>}
+      {!libraryMode && !loading && papers.length === 0 && <div className="research-state">
+        <h2>{error ? 'Research is temporarily unavailable' : 'No papers found'}</h2>
+        <p>{error ? 'Please try refreshing in a moment.' : 'Try another search or subject.'}</p>
+        {error && <button className="btn" type="button" onClick={refreshAllResearch}>Refresh papers</button>}
+      </div>}
       {libraryMode && displayedPapers.length === 0 && <div className="research-state"><h2>No saved research yet</h2><p>Use the save button on any research paper to add it to this section of your Library.</p></div>}
       {displayedPapers.length > 0 && <div className="research-paper-grid">
         {visiblePapers.map(paper => <PaperCard

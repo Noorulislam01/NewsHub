@@ -1,5 +1,15 @@
 const SOURCE_TIMEOUT_MS = 12_000;
 
+function getResearchDateWindow() {
+  const today = new Date();
+  const from = new Date(today);
+  from.setDate(from.getDate() - 30);
+  return {
+    from: from.toISOString().slice(0, 10),
+    to: today.toISOString().slice(0, 10)
+  };
+}
+
 function json(body, status = 200, forceRefresh = false) {
   return new Response(JSON.stringify(body), {
     status,
@@ -132,16 +142,28 @@ function normalizeEuropePmc(record) {
 
 async function fromOpenAlex(category, query, limit, signal) {
   const url = new URL('https://api.openalex.org/works');
-  url.searchParams.set('filter', 'open_access.is_oa:true,language:en');
+  const dateFilter = ['psychology', 'philosophy', 'behavior'].includes(category)
+    ? (() => {
+        const { from, to } = getResearchDateWindow();
+        return `,from_publication_date:${from},to_publication_date:${to}`;
+      })()
+    : '';
+  url.searchParams.set('filter', `open_access.is_oa:true,language:en${dateFilter}`);
   url.searchParams.set('sort', 'publication_date:desc');
   url.searchParams.set('per_page', String(limit));
   url.searchParams.set('select', 'id,doi,title,publication_date,authorships,primary_location,best_oa_location,open_access,abstract_inverted_index,concepts');
   const subjectSearch = {
     health: 'clinical medicine public health epidemiology disease therapy',
     physics: 'physics quantum astronomy particle astrophysics',
-    biology: 'biology ecology genetics biodiversity organism'
+    biology: 'biology ecology genetics biodiversity organism',
+    psychology: 'psychology cognitive neuroscience behavior mental health personality',
+    philosophy: 'philosophy ethics consciousness epistemology moral reasoning human nature',
+    behavior: 'human behavior behavioral science social psychology decision making habits'
   };
-  const search = query || subjectSearch[category];
+  const scopedSearch = subjectSearch[category];
+  const search = query && scopedSearch && ['psychology', 'philosophy', 'behavior'].includes(category)
+    ? `${scopedSearch} ${query}`
+    : query || scopedSearch;
   if (search) url.searchParams.set('search', search);
   const result = await fetchJson(url, signal);
   return result.results.map(normalizeOpenAlex);
@@ -160,11 +182,20 @@ async function fromArxiv(category, query, limit, signal) {
 async function fromEuropePmc(category, query, limit, signal) {
   if (category === 'physics') return [];
   const url = new URL('https://www.ebi.ac.uk/europepmc/webservices/rest/search');
+  const subjectDateRange = ['psychology', 'philosophy', 'behavior'].includes(category)
+    ? (() => {
+        const { from, to } = getResearchDateWindow();
+        return `FIRST_PDATE:[${from} TO ${to}]`;
+      })()
+    : 'sort_date:y';
   const subjectScope = {
     health: 'TITLE_ABS:(health OR medicine OR medical OR clinical OR patient OR disease OR therapy OR epidemiology)',
-    biology: 'TITLE_ABS:(biology OR biological OR ecology OR genetics OR biodiversity OR organism OR evolution)'
+    biology: 'TITLE_ABS:(biology OR biological OR ecology OR genetics OR biodiversity OR organism OR evolution)',
+    psychology: 'TITLE_ABS:(psychology OR psychological OR cognition OR cognitive OR behavior OR personality OR "mental health")',
+    philosophy: 'TITLE_ABS:(philosophy OR philosophical OR ethics OR consciousness OR epistemology OR metaphysics OR "human nature")',
+    behavior: 'TITLE_ABS:("human behavior" OR behavioral OR behavioural OR "social psychology" OR "decision making" OR habits)'
   }[category];
-  const terms = [subjectScope, query ? `(${query})` : '', 'OPEN_ACCESS:Y', 'LANG:eng', 'sort_date:y'].filter(Boolean);
+  const terms = [subjectScope, query ? `(${query})` : '', 'OPEN_ACCESS:Y', 'LANG:eng', subjectDateRange].filter(Boolean);
   url.searchParams.set('query', terms.join(' AND '));
   url.searchParams.set('format', 'json');
   url.searchParams.set('resultType', 'core');
@@ -214,15 +245,15 @@ export default {
     const query = (params.get('q') || '').trim().slice(0, 180);
     const category = params.get('category') || 'all';
     const limit = Math.max(5, Math.min(30, Number(params.get('limit')) || 20));
-    if (!['all', 'health', 'physics', 'biology'].includes(category)) return json({ error: 'Unknown research subject' }, 400);
+    if (!['all', 'health', 'physics', 'biology', 'psychology', 'philosophy', 'behavior'].includes(category)) return json({ error: 'Unknown research subject' }, 400);
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), SOURCE_TIMEOUT_MS);
     try {
       const jobs = [
         ['OpenAlex', () => fromOpenAlex(category, query, limit, controller.signal)],
-        ...(category !== 'health' ? [['arXiv', () => fromArxiv(category, query, limit, controller.signal)]] : []),
-        ...(category !== 'physics' ? [['Europe PMC', () => fromEuropePmc(category, query, limit, controller.signal)]] : [])
+        ...(['all', 'physics', 'biology'].includes(category) ? [['arXiv', () => fromArxiv(category, query, limit, controller.signal)]] : []),
+        ...(category === 'physics' ? [] : [['Europe PMC', () => fromEuropePmc(category, query, limit, controller.signal)]])
       ];
       if (category === 'health' || category === 'all') jobs.push(['medRxiv', () => fromBiorxiv('medrxiv', query, limit, controller.signal)]);
       if (category === 'biology' || category === 'all') jobs.push(['bioRxiv', () => fromBiorxiv('biorxiv', query, limit, controller.signal)]);

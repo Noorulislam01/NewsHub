@@ -497,8 +497,6 @@ body.filters-open{overflow:hidden}
 .research-state{padding:36px 18px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--mute);text-align:center}
 .research-state h2{margin:0;color:var(--ink);font-size:1.1rem}
 .research-state p{margin:6px 0 0}
-.research-error{color:var(--err)}
-.research-error p{margin:0 0 12px}
 .research-load-more{align-self:center;min-height:42px;padding:8px 18px}
 .tools-page{width:100%;max-width:760px;margin:8px auto 24px}
 .tools-page-header{position:static;top:auto;z-index:auto;margin:0 0 22px;padding:0 0 16px;border:0;border-bottom:1px solid var(--line);background:transparent;box-shadow:none}
