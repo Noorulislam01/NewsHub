@@ -255,6 +255,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   const [errorsBySubject, setErrorsBySubject] = useState({});
   const [subjectLoading, setSubjectLoading] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [refreshProgress, setRefreshProgress] = useState({ completed: 0, total: SUBJECTS.length });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -335,6 +336,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
     inFlightKeys.current.clear();
     setSubjectLoading(false);
     setRefreshingAll(true);
+    setRefreshProgress({ completed: 0, total: SUBJECTS.length });
     setPage(1);
     setErrorsBySubject(current => {
       const next = { ...current };
@@ -369,6 +371,9 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
           requestControllers.current.delete(requestKey);
           inFlightKeys.current.delete(requestKey);
         }
+        if (generation === refreshGeneration.current) {
+          setRefreshProgress(current => ({ ...current, completed: current.completed + 1 }));
+        }
       }
     }));
 
@@ -383,6 +388,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
       }
       setSubjectLoading(inFlightKeys.current.has(currentRequestKeyRef.current));
       setRefreshingAll(false);
+      setRefreshProgress(null);
     }
   }
 
@@ -446,9 +452,10 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
         >{item.label}</button>)}
       </nav>}
 
+      {!libraryMode && refreshingAll && refreshProgress && <p className="note info research-refresh-progress" role="status" aria-live="polite">Updating research… {refreshProgress.completed}/{refreshProgress.total} categories checked</p>}
       {!libraryMode && unavailable.length > 0 && <p className="research-source-note" role="status">Some sources are unavailable: {unavailable.join(', ')}.</p>}
       {!libraryMode && error && <div className="research-state research-error" role="alert"><p>{error}</p><button className="btn" type="button" onClick={refreshAllResearch}>Try again</button></div>}
-      {!libraryMode && loading && papers.length === 0 && <div className="research-state" role="status">Loading research papers…</div>}
+      {!libraryMode && loading && !refreshingAll && papers.length === 0 && <div className="research-state" role="status">Loading research papers…</div>}
       {!libraryMode && !loading && !error && papers.length === 0 && <div className="research-state"><h2>No papers found</h2><p>Try another search or subject.</p></div>}
       {libraryMode && displayedPapers.length === 0 && <div className="research-state"><h2>No saved research yet</h2><p>Use the save button on any research paper to add it to this section of your Library.</p></div>}
       {displayedPapers.length > 0 && <div className="research-paper-grid">
