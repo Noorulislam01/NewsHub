@@ -56,6 +56,7 @@ export default function App() {
   const [sharedArticle, setSharedArticle] = useState(readSharedArticle);
   const [chatSession, setChatSession] = useState(0);
   const installPrompt = useRef(null);
+  const initialNewsRefreshStarted = useRef(false);
   const categoryNavRef = useRef(null);
   const newsSearchInputRef = useRef(null);
   const categoryNavRestored = useRef(false);
@@ -72,6 +73,11 @@ export default function App() {
   const savedResearchArticles = savedArticles.filter(isResearchArticle);
   const savedNewsGroups = savedNewsArticles.map(main => ({ main, others: [] }));
   const feed = useNewsFeed(preferences, newsSearch, savedArticles, activeTab === 'library');
+  useEffect(() => {
+    if (initialNewsRefreshStarted.current) return;
+    initialNewsRefreshStarted.current = true;
+    feed.reload(true);
+  }, [feed.reload]);
   useEffect(() => {
     if (newsSearchOpen) newsSearchInputRef.current?.focus();
   }, [newsSearchOpen]);
@@ -92,9 +98,6 @@ export default function App() {
     const previousPosition = homeScrollPosition.current;
     window.scrollTo({ top: previousPosition, behavior: 'auto' });
     restoreHomeScroll.current = false;
-    if (previousPosition <= 0) return;
-    const frame = window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
-    return () => window.cancelAnimationFrame(frame);
   }, [activeTab]);
 
   useLayoutEffect(() => {
@@ -102,9 +105,6 @@ export default function App() {
     const previousPosition = researchScrollPosition.current;
     window.scrollTo({ top: previousPosition, behavior: 'auto' });
     restoreResearchScroll.current = false;
-    if (previousPosition <= 0) return;
-    const frame = window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
-    return () => window.cancelAnimationFrame(frame);
   }, [activeTab]);
 
   useLayoutEffect(() => {

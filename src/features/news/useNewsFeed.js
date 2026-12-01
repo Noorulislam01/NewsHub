@@ -179,14 +179,14 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
         if (id !== requestId.current || !activeRef.current) return;
         bySource[source.id] = tagArticles(source, result.items);
         succeeded++;
-        if (result.stale) appendNote(`${source.name}: live fetch failed (${result.err}); showing earlier saved results.`);
+        if (result.stale) console.warn(`${source.name} feed refresh failed; showing cached stories.`, result.err);
         else {
           updated = new Date().toLocaleTimeString('en-IN');
           updatedRef.current = updated;
         }
       } catch (error) {
         if (id !== requestId.current || !activeRef.current) return;
-        appendNote(`${source.name}: feed could not be loaded (${error?.message || 'network error'}).`);
+        console.warn(`${source.name} feed could not be loaded:`, error?.message || 'network error');
       }
       if (id !== requestId.current || !activeRef.current) return;
       finished++;
@@ -214,7 +214,7 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
       articleUpdateFrame = 0;
       setArticles(sources.flatMap(source => bySource[source.id] || []));
     }
-    if (!succeeded) appendNote('All selected feeds failed. Check your internet connection and try Refresh News. If this keeps happening, the publishers or public CORS relays may be temporarily blocking requests.', true);
+    if (!succeeded) console.warn('All selected news feeds failed to refresh; cached stories remain visible where available.');
     setLoadingMessage('');
     setLoading(false);
   }, []);
