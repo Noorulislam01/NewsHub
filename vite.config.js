@@ -3,6 +3,9 @@ import react from '@vitejs/plugin-react';
 import newsFeed from './api/news-feed.mjs';
 import askNews from './api/ask-news.mjs';
 import research from './api/research.mjs';
+import books from './api/books.mjs';
+import summarize from './api/summarize.mjs';
+import readerAssistant from './api/reader-assistant.mjs';
 
 function localApiPlugin() {
   return {
@@ -20,8 +23,14 @@ function localApiPlugin() {
           ? newsFeed
           : url.pathname === '/api/ask-news'
             ? askNews
+            : url.pathname === '/api/summarize'
+              ? summarize
             : url.pathname === '/api/research'
               ? research
+            : url.pathname === '/api/books'
+              ? books
+            : url.pathname === '/api/reader-assistant'
+              ? readerAssistant
             : null;
         if (!route) return next();
 

@@ -8,6 +8,7 @@ import RefreshButton from './components/RefreshButton.jsx';
 import ToolsPage from './components/ToolsPage.jsx';
 import AskNewsPage from './features/news/components/AskNewsPage.jsx';
 import ResearchPapersPage from './features/news/components/ResearchPapersPage.jsx';
+import BooksPage, { READER_PROGRESS_STORAGE_KEY } from './features/books/BooksPage.jsx';
 import { loadPreferences, savePreferences } from './features/preferences/preferences.js';
 import { CATEGORIES, DEFAULT_PAPERS, SOURCES } from './features/news/newsSources.js';
 import { useSavedArticles } from './features/library/useSavedArticles.js';
@@ -20,15 +21,17 @@ import { readSharedArticle } from './shared/sharedArticle.js';
 
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
 const ACTIVE_TAB_KEY = 'inh_active_tab';
-const APP_TABS = new Set(['home', 'library', 'ask', 'research', 'tools']);
+const APP_TABS = new Set(['home', 'library', 'ask', 'research', 'books']);
 
 function isResearchArticle(article) {
   return article?.kind === 'research';
 }
 
 function getInitialTab() {
+  if (new URL(window.location.href).searchParams.has('shared')) return 'home';
   try {
-    if (new URL(window.location.href).searchParams.has('shared')) return 'home';
+    const readerProgress = JSON.parse(window.localStorage.getItem(READER_PROGRESS_STORAGE_KEY) || 'null');
+    if (readerProgress?.readerOpen && readerProgress.bookId) return 'books';
     const savedTab = window.sessionStorage.getItem(ACTIVE_TAB_KEY);
     return APP_TABS.has(savedTab) ? savedTab : 'home';
   } catch {
@@ -42,6 +45,8 @@ export default function App() {
   const [draftPreferences, setDraftPreferences] = useState(preferences);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [activeTab, setActiveTab] = useState(getInitialTab);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [bookReaderOpen, setBookReaderOpen] = useState(false);
   const startupRefreshPolicy = useRef(null);
   if (startupRefreshPolicy.current === null) {
     const navigationType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type;
@@ -51,6 +56,15 @@ export default function App() {
       research: !browserReload || activeTab === 'research'
     };
   }
+
+  useEffect(() => {
+    if (!accountMenuOpen) return undefined;
+    const closeOnEscape = event => {
+      if (event.key === 'Escape') setAccountMenuOpen(false);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [accountMenuOpen]);
   const [newsSearchOpen, setNewsSearchOpen] = useState(false);
   const [newsSearchDraft, setNewsSearchDraft] = useState('');
   const [newsSearch, setNewsSearch] = useState('');
@@ -73,12 +87,14 @@ export default function App() {
   const restoreHomeScroll = useRef(false);
   const researchScrollPosition = useRef(0);
   const restoreResearchScroll = useRef(false);
+  const booksScrollPosition = useRef(0);
+  const restoreBooksScroll = useRef(false);
   const auth = useAuth();
   const library = useSavedArticles(auth);
   const chats = useSavedChats(auth);
   const readLibrary = useReadArticles();
   const { savedArticles } = library;
-  const savedNewsArticles = savedArticles.filter(article => !isResearchArticle(article));
+  const savedNewsArticles = savedArticles.filter(article => !isResearchArticle(article) && article?.kind !== 'book');
   const savedResearchArticles = savedArticles.filter(isResearchArticle);
   const savedNewsGroups = savedNewsArticles.map(main => ({ main, others: [] }));
   const feed = useNewsFeed(preferences, newsSearch, savedArticles, activeTab === 'library');
@@ -107,6 +123,12 @@ export default function App() {
     const previousPosition = homeScrollPosition.current;
     window.scrollTo({ top: previousPosition, behavior: 'auto' });
     restoreHomeScroll.current = false;
+  }, [activeTab]);
+
+  useLayoutEffect(() => {
+    if (activeTab !== 'books' || !restoreBooksScroll.current) return;
+    window.scrollTo({ top: booksScrollPosition.current, behavior: 'auto' });
+    restoreBooksScroll.current = false;
   }, [activeTab]);
 
   useLayoutEffect(() => {
@@ -257,6 +279,7 @@ export default function App() {
   function rememberCurrentSectionScroll() {
     if (activeTab === 'home') rememberHomeScroll();
     if (activeTab === 'research') researchScrollPosition.current = window.scrollY;
+    if (activeTab === 'books') booksScrollPosition.current = window.scrollY;
   }
 
   function navigate(action) {
@@ -389,14 +412,19 @@ export default function App() {
 
   return (
     <>
-      <AppHeader
+      {!bookReaderOpen && <AppHeader
         theme={preferences.theme}
         onThemeChange={changeTheme}
-        showFilter={activeTab === 'home' && !feed.showingSaved && !sharedArticle}
-        filtersOpen={filtersOpen}
-        autoHide={(activeTab === 'home' || activeTab === 'research') && !filtersOpen}
-        onFilterToggle={() => filtersOpen ? cancelFilters() : openFilters()}
-      />
+        accountOpen={accountMenuOpen}
+        onAccountToggle={() => setAccountMenuOpen(open => !open)}
+        autoHide={(activeTab === 'home' || activeTab === 'research' || activeTab === 'books') && !filtersOpen && !bookReaderOpen && !accountMenuOpen}
+      />}
+      <div className={`account-drawer-layer${accountMenuOpen ? ' is-open' : ''}`} aria-hidden={!accountMenuOpen}>
+        <button className="account-drawer-backdrop" type="button" aria-label="Close account menu" tabIndex={accountMenuOpen ? 0 : -1} onClick={() => setAccountMenuOpen(false)} />
+        <aside className="account-drawer" id="accountDrawer" aria-label="Account menu" inert={!accountMenuOpen}>
+          <ToolsPage authUser={auth.user} theme={preferences.theme} onThemeChange={changeTheme} installAvailable={installAvailable} onInstall={installApp} onSignOut={signOut} onRequireLogin={requireLogin} onChangePassword={openPasswordChange} />
+        </aside>
+      </div>
       <FilterPanel
         open={filtersOpen}
         preferences={draftPreferences}
@@ -407,7 +435,7 @@ export default function App() {
         onClear={clearFilters}
         onCancel={cancelFilters}
       />
-      <main id="contentMain" className={activeTab === 'ask' ? 'ask-tab-mode' : ''}>
+      <main id="contentMain" className={`${activeTab === 'ask' ? 'ask-tab-mode' : ''}${bookReaderOpen ? ' book-reader-open' : ''}`}>
         {activeTab === 'home' && <div className="stats ui">
           <span>Articles: <b>{feed.groups.length}</b></span>
           <span>Newspapers selected: <b>{preferences.papers.length}</b></span>
@@ -429,7 +457,7 @@ export default function App() {
           </nav>
         </>}
         <div className="category-bar ui" hidden={activeTab !== 'home' || feed.showingSaved || Boolean(sharedArticle)}>
-          <nav className="category-nav" aria-label="News views and categories" ref={categoryNavRef} hidden={!feed.categoryNav.length}>
+          <nav className="category-nav" aria-label="News views and categories" ref={categoryNavRef}>
             {feed.categoryNav.map(button => (
               <button
                 className="category-pill"
@@ -445,6 +473,16 @@ export default function App() {
                 {button.label}
               </button>
             ))}
+            <button
+              className={`category-pill category-filter-pill${filtersOpen ? ' is-active' : ''}`}
+              type="button"
+              aria-label={filtersOpen ? 'Close news filters' : 'Open news filters'}
+              title="Filters"
+              aria-expanded={filtersOpen}
+              onClick={() => filtersOpen ? cancelFilters() : openFilters()}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16M7 12h10m-7 6h4" /></svg>
+            </button>
           </nav>
         </div>
         {(activeTab === 'home' || activeTab === 'library') && <div className="notes ui" id="notes" aria-live="polite">
@@ -453,7 +491,7 @@ export default function App() {
           {activeTab === 'home' && feed.loadingMessage && <div className="note info">{feed.loadingMessage}</div>}
           {activeTab === 'home' && feed.notes.map(note => <div className={`note${note.info ? ' info' : ''}`} key={note.id}>{note.message}</div>)}
         </div>}
-        <div className={`grid${sharedArticle ? ' shared-article-grid' : ''}`} id="grid" hidden={activeTab !== 'home' && (activeTab !== 'library' || librarySection === 'research')}>
+        <div className={`grid${sharedArticle ? ' shared-article-grid' : ''}`} id="grid" hidden={activeTab !== 'home' && (activeTab !== 'library' || librarySection !== 'news')}>
           <NewsGrid
             groups={sharedArticle ? [{ main: sharedArticle, others: [] }] : (activeTab === 'library' ? (library.loading ? [] : savedNewsGroups) : feed.groups)}
             showingSaved={activeTab === 'library'}
@@ -470,7 +508,7 @@ export default function App() {
             onExploreStory={exploreStory}
             focusArticleRequest={sourceNavigation}
             emptyTitle={activeTab === 'library' && savedResearchArticles.length ? 'No news saved yet' : undefined}
-            emptyMessage={activeTab === 'library' && savedResearchArticles.length ? 'Save news cards from Home to see them in this Library section.' : undefined}
+            emptyMessage={activeTab === 'library' && savedResearchArticles.length ? 'Save news cards from News to see them in this Library section.' : undefined}
           />
           {sharedArticle && (
             <div className="shared-article-banner ui">
@@ -490,6 +528,14 @@ export default function App() {
           onToggleRead={readLibrary.toggleReadArticle}
           onRequireLogin={requireLogin}
         />
+        <BooksPage
+          hidden={activeTab !== 'books'}
+          enabled={activeTab === 'books'}
+          authUser={auth.user}
+          authLoading={auth.loading}
+          onRequireLogin={requireLogin}
+          onReaderOpenChange={setBookReaderOpen}
+        />
         <AskNewsPage hidden={activeTab !== 'ask'} authUser={auth.user} chats={chats.savedChats} chatsLoading={chats.loading} onOpenChat={openChat} onRequireLogin={requireLogin}>
           <BriefingAsk key={activeChat?.id || `new-chat-${chatSession}`} groups={askStoryGroup ? [askStoryGroup] : feed.groups} storyGroup={askStoryGroup} pageMode canAsk={Boolean(auth.user)} onRequireLogin={requireLogin} savedChat={activeChat} onSaveChat={chats.saveChat} onOpenSource={openChatSource} onNewChat={startNewChat} onClearStoryGroup={clearAskStoryGroup} />
         </AskNewsPage>
@@ -504,7 +550,6 @@ export default function App() {
           onToggleRead={readLibrary.toggleReadArticle}
           onRequireLogin={requireLogin}
         />
-        {activeTab === 'tools' && <ToolsPage authUser={auth.user} theme={preferences.theme} onThemeChange={changeTheme} installAvailable={installAvailable} onInstall={installApp} onSignOut={signOut} onRequireLogin={requireLogin} onChangePassword={openPasswordChange} />}
       </main>
       {activeTab === 'home' && !filtersOpen && !feed.showingSaved && !sharedArticle && <form className={`research-search home-news-search${newsSearchOpen ? ' is-open' : ''}`} role="search" onSubmit={event => {
         event.preventDefault();
@@ -528,7 +573,7 @@ export default function App() {
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" /><path d="m15.4 15.4 4.1 4.1" /></svg>
         </button>
       </form>}
-      <BottomNavigation
+      {!bookReaderOpen && <BottomNavigation
         activeTab={activeTab}
         savedCount={savedArticles.length}
         authUser={auth.user}
@@ -544,12 +589,6 @@ export default function App() {
               feed.setShowingSaved(false);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }
-          } else if (tab === 'tools') {
-            rememberCurrentSectionScroll();
-            setActiveTab('tools');
-            setFiltersOpen(false);
-            feed.setShowingSaved(false);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
           } else if (tab === 'research') {
             if (activeTab === 'research') {
               researchScrollPosition.current = 0;
@@ -562,9 +601,21 @@ export default function App() {
             setFiltersOpen(false);
             feed.setShowingSaved(false);
             if (!restoreResearchScroll.current) window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (tab === 'books') {
+            if (activeTab === 'books') {
+              booksScrollPosition.current = 0;
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              return;
+            }
+            rememberCurrentSectionScroll();
+            restoreBooksScroll.current = booksScrollPosition.current > 0;
+            setActiveTab('books');
+            setFiltersOpen(false);
+            feed.setShowingSaved(false);
+            if (!restoreBooksScroll.current) window.scrollTo({ top: 0, behavior: 'smooth' });
           }
         }}
-      />
+      />}
       <AuthDialog
         open={authDialogOpen}
         initialMode={authDialogMode}

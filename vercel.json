@@ -13,6 +13,12 @@
     },
     "api/research.mjs": {
       "maxDuration": 15
+    },
+    "api/books.mjs": {
+      "maxDuration": 15
+    },
+    "api/reader-assistant.mjs": {
+      "maxDuration": 45
     }
   }
 }

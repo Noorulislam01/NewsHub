@@ -33,13 +33,13 @@ function RelatedPublishers({ articles, onCompareCoverage }) {
   );
 }
 
-export function SaveArticleButton({ saved, onClick }) {
+export function SaveArticleButton({ saved, onClick, itemLabel = 'article' }) {
   return (
     <button
       className={`save-article-button${saved ? ' is-saved' : ''}`}
       type="button"
       aria-pressed={Boolean(saved)}
-      aria-label={saved ? 'Remove article from Library' : 'Save article to Library'}
+      aria-label={saved ? `Remove ${itemLabel} from Library` : `Save ${itemLabel} to Library`}
       title={saved ? 'Remove from Library' : 'Save to Library'}
       onClick={onClick}
     >

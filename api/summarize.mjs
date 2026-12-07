@@ -69,6 +69,71 @@ async function fetchArticle(url) {
   }
 }
 
+async function fetchBookDescription(workKey) {
+  if (!/^\/works\/OL\d+W$/.test(workKey)) return '';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`https://openlibrary.org${workKey}.json`, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'User-Agent': 'OneNewsHub/1.0 (book overview)' }
+    });
+    if (!response.ok) return '';
+    const work = await response.json();
+    const value = work.description;
+    return (typeof value === 'string' ? value : value?.value || '').replace(/\s+/g, ' ').slice(0, MAX_ARTICLE_CHARS);
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function titleMatchScore(candidate, target) {
+  const words = value => String(value || '').toLowerCase().normalize('NFKD')
+    .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(word => word.length > 2);
+  const targetWords = [...new Set(words(target))];
+  const candidateWords = new Set(words(candidate));
+  if (!targetWords.length) return 0;
+  return targetWords.filter(word => candidateWords.has(word)).length / targetWords.length;
+}
+
+async function fetchGoogleBookDescription(title, authorNames) {
+  if (!title) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url = new URL('https://www.googleapis.com/books/v1/volumes');
+    url.searchParams.set('q', `intitle:${title}`);
+    url.searchParams.set('maxResults', '5');
+    url.searchParams.set('printType', 'books');
+    url.searchParams.set('langRestrict', 'en');
+    if (process.env.GOOGLE_BOOKS_API_KEY) url.searchParams.set('key', process.env.GOOGLE_BOOKS_API_KEY);
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'User-Agent': 'OneNewsHub/1.0 (book overview)' }
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const targetAuthors = Array.isArray(authorNames) ? authorNames.join(' ') : '';
+    const item = (payload.items || []).find(candidate => {
+      const info = candidate.volumeInfo || {};
+      if (titleMatchScore(info.title, title) < 0.6) return false;
+      return !targetAuthors || !(info.authors || []).length || titleMatchScore(info.authors.join(' '), targetAuthors) > 0.25;
+    });
+    const description = item?.volumeInfo?.description;
+    if (typeof description !== 'string' || description.trim().length < 40) return null;
+    return {
+      description: description.replace(/\s+/g, ' ').slice(0, MAX_ARTICLE_CHARS),
+      url: item.volumeInfo.infoLink || `https://books.google.com/books?id=${encodeURIComponent(item.id || '')}`
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 class ProviderError extends Error {
   constructor(status, message, code = '', reason = '') {
     super(message);
@@ -186,26 +251,60 @@ export async function handleSummarize(req) {
 
   let data;
   try { data = JSON.parse((await req.text()) || '{}'); } catch { return json(400, { error: 'Bad request.' }); }
+  const isBook = data.kind === 'book';
   const url = String(data.url || '');
   const title = String(data.title || '').slice(0, 400);
   const snippet = String(data.snippet || '').slice(0, 1500);
-  if (!isSafeUrl(url)) return json(400, { error: 'Invalid article link.' });
+  const book = data.book && typeof data.book === 'object' ? data.book : {};
+  if (!isBook && !isSafeUrl(url)) return json(400, { error: 'Invalid article link.' });
 
-  const fullText = await fetchArticle(url);
+  const [openLibraryDescription, googleBook] = isBook
+    ? await Promise.all([
+        fetchBookDescription(String(book.key || '')),
+        fetchGoogleBookDescription(title, book.authors)
+      ])
+    : ['', null];
+  const descriptionSources = [];
+  if (openLibraryDescription) {
+    descriptionSources.push({ label: 'Open Library description', url: /^\/works\/OL\d+W$/.test(String(book.key || '')) ? `https://openlibrary.org${book.key}` : url });
+  }
+  if (googleBook) descriptionSources.push({ label: 'Google Books description', url: googleBook.url });
+  if (isBook && !descriptionSources.length && snippet && /^\/works\/OL\d+W$/.test(String(book.key || ''))) {
+    descriptionSources.push({ label: 'Open Library catalog', url: `https://openlibrary.org${book.key}` });
+  }
+  const bookDescription = [
+    openLibraryDescription && `Open Library description:\n${openLibraryDescription}`,
+    googleBook?.description && `Google Books description:\n${googleBook.description}`,
+    !openLibraryDescription && !googleBook?.description && snippet && `Catalog preview:\n${snippet}`
+  ].filter(Boolean).join('\n\n');
+  const fullText = isBook ? bookDescription : await fetchArticle(url);
   const haveFull = fullText.length > 600;
-  const material = haveFull ? fullText : [title, snippet].filter(Boolean).join('\n\n');
-  if (material.length < 40) return json(422, { error: 'Could not read this article.' });
+  const authors = Array.isArray(book.authors) ? book.authors.filter(value => typeof value === 'string').slice(0, 5).join(', ') : '';
+  const subjects = Array.isArray(book.subjects) ? book.subjects.filter(value => typeof value === 'string').slice(0, 8).join(', ') : '';
+  const year = Number.isFinite(Number(book.year)) ? String(book.year) : '';
+  const readerInterest = String(book.readerInterest || '').slice(0, 100);
+  if (isBook && bookDescription.trim().length < 40) {
+    return json(422, { error: 'There is not enough book description available to prepare a useful overview.' });
+  }
+  const material = isBook
+    ? `Book: ${title}\nAuthor(s): ${authors || 'Not listed'}\nPublication year: ${year || 'Not listed'}\nCatalog subjects: ${subjects || 'Not listed'}\nReader interest: ${readerInterest || 'psychology, human behavior, philosophy, AI, and technology'}\n\nAvailable online book descriptions:\n${bookDescription}`
+    : haveFull ? fullText : [title, snippet].filter(Boolean).join('\n\n');
+  if (!isBook && material.length < 40) return json(422, { error: 'Could not read this article.' });
 
-  const system =
+  const system = isBook
+    ? 'You help a reader decide whether a book is relevant to them. Write a distinct book overview in 4 concise bullet points: what it covers, its main ideas or themes, who may find it useful, and how it matches the reader interest supplied. Use only the supplied descriptions and metadata. These are catalog/publisher descriptions, not the full book text: do not claim this is a chapter-by-chapter or complete-text summary, and do not invent arguments, examples, conclusions, or plot details. If the descriptions do not support a confident relevance judgment, say so. Do not use outside information. Output only the bullets.'
+    :
     'You summarize news articles for a busy reader. Write a clear, neutral summary of 4 to 6 short ' +
     'bullet points (each starting with "• "), covering who, what, when, where and why it matters. ' +
     'Use only facts present in the text provided. Do not add opinions or outside information. ' +
     'Reply in the same language as the article. Output only the bullets.';
 
-  const userMsg =
-    `Headline: ${title}\n\n` +
-    (haveFull ? 'Article text:\n' : 'Only a short snippet is available:\n') +
-    material;
+  const userMsg = isBook
+    ? material
+    : `Headline: ${title}\n\n` +
+      (haveFull ? 'Article text:\n' : 'Only a short snippet is available:\n') +
+      material;
+  const summaryBasis = isBook ? 'book-descriptions' : (haveFull ? 'full' : 'snippet');
 
   // Try each provider in turn. If one is rate limited (429) or failing, fall back to the next,
   // so a busy free-tier key doesn't stop summaries from working.
@@ -214,7 +313,7 @@ export async function handleSummarize(req) {
   for (const p of providers) {
     try {
       const text = await p.run(system, userMsg);
-      if (text) return json(200, { summary: text, basis: haveFull ? 'full' : 'snippet' });
+      if (text) return json(200, { summary: text, basis: summaryBasis, ...(isBook ? { sources: descriptionSources } : {}) });
       lastFailure = { provider: p.name, status: 0, code: 'EMPTY_RESPONSE', reason: 'no text returned' };
       console.error(p.name, 'returned an empty summary');
     } catch (e) {
