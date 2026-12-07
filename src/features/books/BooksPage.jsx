@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { PageFlip } from 'page-flip/dist/js/page-flip.module.js';
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { supabase } from '../../shared/supabase/client.js';
@@ -205,199 +204,6 @@ function PdfCanvasPage({ pdf, pageNumber, zoom }) {
   return <div className="reader-pdf-stage" ref={stageRef} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
 }
 
-const FLIP_PAGE_WIDTH = 720;
-const FLIP_PAGE_HEIGHT = 1000;
-
-async function renderPdfFlipPage(pdf, pageNumber) {
-  const pdfPage = await pdf.getPage(pageNumber);
-  const sourceViewport = pdfPage.getViewport({ scale: 1 });
-  const pixelRatio = Math.min(2.2, Math.max(1, window.devicePixelRatio || 1));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(FLIP_PAGE_WIDTH * pixelRatio);
-  canvas.height = Math.round(FLIP_PAGE_HEIGHT * pixelRatio);
-  const context = canvas.getContext('2d', { alpha: false });
-  context.fillStyle = '#fff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  const scale = Math.min(canvas.width / sourceViewport.width, canvas.height / sourceViewport.height);
-  const viewport = pdfPage.getViewport({ scale });
-  const left = (canvas.width - viewport.width) / 2;
-  const top = (canvas.height - viewport.height) / 2;
-  await pdfPage.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, left, top] }).promise;
-  const image = canvas.toDataURL('image/jpeg', 0.9);
-  canvas.width = 0;
-  canvas.height = 0;
-  pdfPage.cleanup?.();
-  return image;
-}
-
-async function createTextFlipPages(pdf, centerPage) {
-  return Promise.all([-1, 0, 1].map(async offset => {
-    const number = Math.max(1, Math.min(pdf.numPages, centerPage + offset));
-    let text = '';
-    try {
-      const page = await pdf.getPage(number);
-      text = formatExtractedPage(await page.getTextContent()).slice(0, MAX_PAGE_TEXT);
-    } catch {
-      text = 'Text could not be extracted from this page.';
-    }
-    const element = document.createElement('article');
-    element.className = 'reader-pageflip-text-page';
-    element.dataset.page = String(number);
-    element.textContent = text || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.';
-    return element;
-  }));
-}
-
-function BookPageFlipSurface({ pdf, pageNumber, zoom, mode, onPageChange, onClick, onKeyDown, onPageTouchStart, onPageTouchEnd, onTextTouchStart, onTextTouchMove, onTextTouchEnd, onTextContextMenu }) {
-  const shellRef = useRef(null);
-  const mountRef = useRef(null);
-  const pageFlipRef = useRef(null);
-  const applyWindowRef = useRef(null);
-  const basePageRef = useRef(pageNumber);
-  const loadedZoomRef = useRef(zoom);
-  const suppressFlipRef = useRef(true);
-  const updatingRef = useRef(false);
-  const updateSequenceRef = useRef(0);
-  const onPageChangeRef = useRef(onPageChange);
-  const [preparing, setPreparing] = useState(true);
-  onPageChangeRef.current = onPageChange;
-
-  useEffect(() => {
-    const shell = shellRef.current;
-    const mount = mountRef.current;
-    if (!shell || !mount || !pdf) return undefined;
-    let cancelled = false;
-    const width = Math.max(240, Math.min(FLIP_PAGE_WIDTH, shell.clientWidth || window.innerWidth));
-    const height = width * (FLIP_PAGE_HEIGHT / FLIP_PAGE_WIDTH);
-    const availableHeight = Math.max(240, shell.clientHeight || window.innerHeight - 200);
-    const scale = Math.min(1, availableHeight / height);
-    const pageWidth = Math.round(width * scale);
-    const pageHeight = Math.round(height * scale);
-    const root = document.createElement('div');
-    root.className = 'reader-pageflip-book';
-    root.style.width = `${pageWidth}px`;
-    root.style.height = `${pageHeight}px`;
-    root.style.transform = `scale(${zoom})`;
-    root.style.transformOrigin = 'center center';
-    mount.replaceChildren(root);
-    basePageRef.current = pageNumber;
-    loadedZoomRef.current = zoom;
-    suppressFlipRef.current = true;
-    updatingRef.current = false;
-    setPreparing(true);
-    let pagesLoaded = false;
-
-    const pageFlip = new PageFlip(root, {
-      width: pageWidth,
-      height: pageHeight,
-      size: 'fixed',
-      minWidth: pageWidth,
-      maxWidth: pageWidth,
-      minHeight: pageHeight,
-      maxHeight: pageHeight,
-      startPage: 1,
-      drawShadow: true,
-      maxShadowOpacity: 0.65,
-      flippingTime: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 1 : 760,
-      usePortrait: true,
-      showCover: false,
-      autoSize: false,
-      mobileScrollSupport: false,
-      useMouseEvents: true,
-      showPageCorners: true,
-      disableFlipByClick: true,
-      swipeDistance: 28
-    });
-    pageFlipRef.current = pageFlip;
-
-    const applyWindow = async centerPage => {
-      const sequence = ++updateSequenceRef.current;
-      updatingRef.current = true;
-      setPreparing(true);
-      try {
-        const pages = mode === 'pdf'
-          ? await Promise.all([-1, 0, 1].map(offset => renderPdfFlipPage(pdf, Math.max(1, Math.min(pdf.numPages, centerPage + offset)))))
-          : await createTextFlipPages(pdf, centerPage);
-        if (cancelled || sequence !== updateSequenceRef.current) return;
-        suppressFlipRef.current = true;
-        if (!pagesLoaded) {
-          if (mode === 'pdf') pageFlip.loadFromImages(pages);
-          else pageFlip.loadFromHTML(pages);
-          pagesLoaded = true;
-        } else if (mode === 'pdf') {
-          pageFlip.updateFromImages(pages);
-        } else {
-          pageFlip.updateFromHtml(pages);
-        }
-        pageFlip.turnToPage(1);
-        basePageRef.current = centerPage;
-        loadedZoomRef.current = zoom;
-        requestAnimationFrame(() => {
-          if (cancelled || sequence !== updateSequenceRef.current) return;
-          suppressFlipRef.current = false;
-          updatingRef.current = false;
-          setPreparing(false);
-        });
-      } catch (flipError) {
-        if (!cancelled) {
-          console.error('Could not prepare page-turn animation:', flipError);
-          suppressFlipRef.current = false;
-          updatingRef.current = false;
-          setPreparing(false);
-        }
-      }
-    };
-    applyWindowRef.current = applyWindow;
-
-    pageFlip.on('flip', event => {
-      if (cancelled || suppressFlipRef.current || updatingRef.current) return;
-      const offset = Number(event.data) - 1;
-      if (!Number.isInteger(offset) || offset === 0) return;
-      const targetPage = basePageRef.current + offset;
-      if (targetPage < 1 || targetPage > pdf.numPages) {
-        suppressFlipRef.current = true;
-        pageFlip.turnToPage(1);
-        requestAnimationFrame(() => { suppressFlipRef.current = false; });
-        return;
-      }
-      basePageRef.current = targetPage;
-      onPageChangeRef.current?.(targetPage);
-      applyWindow(targetPage);
-    });
-
-    applyWindow(pageNumber);
-    return () => {
-      cancelled = true;
-      updateSequenceRef.current += 1;
-      pageFlip.off('flip');
-      try { pageFlip.destroy(); } catch { mount.replaceChildren(); }
-      if (pageFlipRef.current === pageFlip) pageFlipRef.current = null;
-      if (applyWindowRef.current === applyWindow) applyWindowRef.current = null;
-      mount.replaceChildren();
-    };
-  }, [pdf, mode]);
-
-  useEffect(() => {
-    const pageFlip = pageFlipRef.current;
-    const mount = mountRef.current;
-    if (!pageFlip || !mount || preparing) return;
-    const root = mount.querySelector('.reader-pageflip-book');
-    if (root) root.style.transform = `scale(${zoom})`;
-    if (pageNumber === basePageRef.current && zoom === loadedZoomRef.current) return;
-    if (pageNumber !== basePageRef.current) {
-      // External page jumps update the page window without animating through every page.
-      applyWindowRef.current?.(pageNumber);
-      return;
-    }
-    loadedZoomRef.current = zoom;
-  }, [pageNumber, zoom, preparing]);
-
-  return <div ref={shellRef} className={`reader-pdf-viewer reader-pageflip-shell${mode === 'text' ? ' reader-pageflip-text-shell' : ''}`} role="region" tabIndex={0} onClick={onClick} onKeyDown={onKeyDown} onTouchStart={event => { onPageTouchStart?.(event); onTextTouchStart?.(event); }} onTouchMove={onTextTouchMove} onTouchEnd={event => { onPageTouchEnd?.(event); onTextTouchEnd?.(event); }} onTouchCancel={event => { onPageTouchEnd?.(event); onTextTouchEnd?.(event); }} onContextMenu={onTextContextMenu} aria-label={mode === 'pdf' ? 'PDF book page. Drag or swipe the page edge to turn pages. Tap to hide or show reader controls.' : 'Readable book page. Drag or swipe the page edge to turn pages. Long-press or double-tap a word for its definition.'}>
-    <div className="reader-pageflip-mount" ref={mountRef} />
-    {preparing && <div className="reader-pageflip-loading" role="status">Preparing page…</div>}
-  </div>;
-}
-
 export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange }) {
   const [books, setBooks] = useState([]);
   const [selectedId, setSelectedId] = useState('');
@@ -406,6 +212,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [readerMode, setReaderMode] = useState('pdf');
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
   const [pageNumber, setPageNumber] = useState(1);
+  const pageNumberRef = useRef(1);
   const [pageInput, setPageInput] = useState('1');
   const [pageText, setPageText] = useState('');
   const [loading, setLoading] = useState(false);
@@ -425,10 +232,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
   const readerDocumentRef = useRef(null);
+  const readerPageFlipRef = useRef(null);
   const readerSheetContentRef = useRef(null);
   const dictionaryPopoverRef = useRef(null);
-  const dictionaryTouchStartRef = useRef(null);
-  const readerSurfaceTouchRef = useRef(null);
+  const readerTouchStartRef = useRef(null);
   const readerLastTapRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
   const dictionaryRequestIdRef = useRef(0);
@@ -437,6 +244,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   useEffect(() => () => {
     pdfRef.current?.destroy?.();
+    readerPageFlipRef.current?.cancel?.();
   }, []);
 
   useEffect(() => {
@@ -493,9 +301,94 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   useEffect(() => { loadBooks(); }, [loadBooks]);
 
-  const readPage = useCallback(async (pdf, page) => {
+  const animatePageFlip = useCallback((direction, mode) => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+    const reader = readerDocumentRef.current;
+    const surface = reader?.querySelector(mode === 'pdf' ? '.reader-pdf-viewer' : '.reader-text');
+    const page = mode === 'pdf' ? surface?.querySelector('.reader-pdf-page-frame') : surface;
+    if (!surface || !page || typeof Element.prototype.animate !== 'function') return;
+
+    readerPageFlipRef.current?.cancel?.();
+    const viewportRect = surface.getBoundingClientRect();
+    const pageRect = page.getBoundingClientRect();
+    if (!viewportRect.width || !viewportRect.height || !pageRect.width || !pageRect.height) return;
+
+    const viewport = document.createElement('div');
+    Object.assign(viewport.style, {
+      position: 'fixed', left: `${viewportRect.left}px`, top: `${viewportRect.top}px`,
+      width: `${viewportRect.width}px`, height: `${viewportRect.height}px`, overflow: 'hidden',
+      zIndex: '999', pointerEvents: 'none', perspective: '1800px'
+    });
+    const sheet = document.createElement('div');
+    Object.assign(sheet.style, {
+      position: 'absolute', left: `${pageRect.left - viewportRect.left}px`, top: `${pageRect.top - viewportRect.top}px`,
+      width: `${pageRect.width}px`, height: `${pageRect.height}px`, transformStyle: 'preserve-3d',
+      transformOrigin: direction === 'forward' ? 'left center' : 'right center',
+      boxShadow: '0 0 24px rgba(0,0,0,.22)'
+    });
+    const front = document.createElement('div');
+    Object.assign(front.style, {
+      position: 'absolute', inset: '0', overflow: 'hidden', backfaceVisibility: 'hidden',
+      background: mode === 'pdf' ? '#fff' : (getComputedStyle(page).backgroundColor === 'rgba(0, 0, 0, 0)' ? 'var(--bg)' : getComputedStyle(page).backgroundColor)
+    });
+
+    if (mode === 'pdf') {
+      const sourceCanvas = page.querySelector('canvas');
+      if (!sourceCanvas) return;
+      const snapshot = document.createElement('canvas');
+      const scale = Math.min(1, 1400 / Math.max(sourceCanvas.width, sourceCanvas.height));
+      snapshot.width = Math.max(1, Math.round(sourceCanvas.width * scale));
+      snapshot.height = Math.max(1, Math.round(sourceCanvas.height * scale));
+      snapshot.getContext('2d')?.drawImage(sourceCanvas, 0, 0, snapshot.width, snapshot.height);
+      const image = document.createElement('img');
+      image.src = snapshot.toDataURL('image/jpeg', 0.9);
+      Object.assign(image.style, { width: '100%', height: '100%', display: 'block' });
+      front.append(image);
+    } else {
+      const clone = page.cloneNode(true);
+      const computed = getComputedStyle(page);
+      Object.assign(clone.style, {
+        position: 'absolute', inset: '0', width: '100%', height: '100%', minHeight: '0', maxHeight: 'none',
+        margin: '0', overflow: 'hidden', boxSizing: 'border-box', padding: computed.padding,
+        font: computed.font, lineHeight: computed.lineHeight, color: computed.color,
+        background: computed.backgroundColor, whiteSpace: computed.whiteSpace, overflowWrap: computed.overflowWrap
+      });
+      clone.scrollTop = page.scrollTop;
+      front.append(clone);
+    }
+
+    const back = document.createElement('div');
+    Object.assign(back.style, {
+      position: 'absolute', inset: '0', backfaceVisibility: 'hidden', transform: 'rotateY(180deg)',
+      background: mode === 'pdf'
+        ? 'linear-gradient(90deg,rgba(0,0,0,.18),#fff 12%,#f8f7f4 88%,rgba(0,0,0,.12))'
+        : 'linear-gradient(90deg,rgba(0,0,0,.16),var(--surface) 12%,var(--surface) 88%,rgba(0,0,0,.1))',
+      border: '1px solid rgba(0,0,0,.12)'
+    });
+    sheet.append(front, back);
+    viewport.append(sheet);
+    document.body.append(viewport);
+
+    const forward = direction === 'forward';
+    const animation = sheet.animate([
+      { transform: 'rotateY(0deg)', filter: 'brightness(1)' },
+      { transform: `rotateY(${forward ? '-180deg' : '180deg'})`, filter: 'brightness(.82)' }
+    ], { duration: 560, easing: 'cubic-bezier(.45,0,.25,1)' });
+    readerPageFlipRef.current = animation;
+    const cleanup = () => {
+      viewport.remove();
+      if (readerPageFlipRef.current === animation) readerPageFlipRef.current = null;
+    };
+    animation.onfinish = cleanup;
+    animation.oncancel = cleanup;
+  }, []);
+
+  const readPage = useCallback(async (pdf, page, animateTurn = false) => {
     if (!pdf) return;
     const targetPage = Math.max(1, Math.min(pdf.numPages, Math.trunc(Number(page) || 1)));
+    const previousPage = pageNumberRef.current;
+    pageNumberRef.current = targetPage;
+    if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode);
     setPageNumber(targetPage);
     setPageInput(String(targetPage));
     setPageText('');
@@ -506,7 +399,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const text = formatExtractedPage(content);
       setPageText(text.slice(0, MAX_PAGE_TEXT));
     } catch (readError) { setError(friendlyError(readError)); }
-  }, []);
+  }, [animatePageFlip, readerMode]);
 
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
@@ -664,7 +557,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function getWordAtPoint(x, y) {
-    const readableText = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer, .reader-pageflip-text-page');
+    const readableText = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
     if (!readableText) return null;
     let range = document.caretRangeFromPoint?.(x, y);
     if (!range && document.caretPositionFromPoint) {
@@ -730,7 +623,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const selection = window.getSelection?.();
     const selectedWord = selection?.toString().trim();
     const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    if (selectedWord && !/\s/u.test(selectedWord) && selectedRange && readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer, .reader-pageflip-text-page')?.contains(selectedRange.commonAncestorContainer)) {
+    if (selectedWord && !/\s/u.test(selectedWord) && selectedRange && readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer')?.contains(selectedRange.commonAncestorContainer)) {
       showWordDefinition(selectedWord, selectedRange.getBoundingClientRect());
       return;
     }
@@ -759,11 +652,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function handleReadableTouchStart(event) {
+    handleReaderTouchStart(event);
     window.clearTimeout(dictionaryLongPressTimerRef.current);
-    if (event.touches.length !== 1) { dictionaryTouchStartRef.current = null; return; }
+    if (event.touches.length !== 1) return;
     const touch = event.touches[0];
     const point = { x: touch.clientX, y: touch.clientY };
-    dictionaryTouchStartRef.current = point;
     dictionaryLongPressTimerRef.current = window.setTimeout(() => {
       ignoreReaderClickUntilRef.current = Date.now() + 600;
       lookupWordAtPoint(point.x, point.y);
@@ -772,7 +665,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function handleReadableTouchMove(event) {
-    const start = dictionaryTouchStartRef.current;
+    const start = readerTouchStartRef.current;
     const touch = event.touches[0];
     if (!start || !touch) return;
     if (Math.abs(touch.clientX - start.x) > 10 || Math.abs(touch.clientY - start.y) > 10) window.clearTimeout(dictionaryLongPressTimerRef.current);
@@ -788,25 +681,25 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     toggleReaderChrome();
   }
 
-  function handleReadableTouchEnd() {
+  function handleReaderTouchStart(event) {
+    if (event.touches.length !== 1) { readerTouchStartRef.current = null; return; }
+    const touch = event.touches[0];
+    readerTouchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }
+
+  function handleReaderTouchEnd(event) {
     window.clearTimeout(dictionaryLongPressTimerRef.current);
     dictionaryLongPressTimerRef.current = null;
-    dictionaryTouchStartRef.current = null;
-  }
-
-  function handleReaderFlipTouchStart(event) {
-    if (event.touches.length !== 1) { readerSurfaceTouchRef.current = null; return; }
-    const touch = event.touches[0];
-    readerSurfaceTouchRef.current = { x: touch.clientX, y: touch.clientY };
-  }
-
-  function handleReaderFlipTouchEnd(event) {
-    const start = readerSurfaceTouchRef.current;
-    readerSurfaceTouchRef.current = null;
-    const touch = event.changedTouches?.[0];
-    if (start && touch && (Math.abs(touch.clientX - start.x) > 12 || Math.abs(touch.clientY - start.y) > 12)) {
-      ignoreReaderClickUntilRef.current = Date.now() + 800;
-    }
+    const start = readerTouchStartRef.current;
+    readerTouchStartRef.current = null;
+    const touch = event.changedTouches[0];
+    if (!start || !touch || !documentHandle?.pdf) return;
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+    if (Math.abs(deltaX) < 60 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
+    ignoreReaderClickUntilRef.current = Date.now() + 500;
+    if (event.cancelable) event.preventDefault();
+    readPage(documentHandle.pdf, pageNumber + (deltaX < 0 ? 1 : -1), true);
   }
 
   function handleReaderSurfaceKey(event) {
@@ -844,7 +737,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <header className="reader-document-header">
               <button className="reader-back-button" type="button" onClick={() => { markReaderClosed(); setDocumentHandle(null); setPageText(''); setReaderConversation([]); setAssistantSheetOpen(false); pdfRef.current?.destroy?.(); pdfRef.current = null; onReaderOpenChange?.(false); }} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
-              <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput); }} aria-label="Go to a page">
+              <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput, true); }} aria-label="Go to a page">
                 <label htmlFor="readerPageNumber">Page</label>
                 <input id="readerPageNumber" type="number" inputMode="numeric" min="1" max={documentHandle.pdf.numPages} value={pageInput} onChange={event => setPageInput(event.target.value)} aria-label="Page number" />
                 <span>of {documentHandle.pdf.numPages}</span>
@@ -864,22 +757,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               </div>
             </div>
           </div>
-          <BookPageFlipSurface
-            key={`${documentHandle.book.id}-${readerMode}`}
-            pdf={documentHandle.pdf}
-            pageNumber={pageNumber}
-            zoom={zoom}
-            mode={readerMode}
-            onPageChange={targetPage => readPage(documentHandle.pdf, targetPage)}
-            onClick={readerMode === 'pdf' ? handlePdfViewerClick : handleReadableTextClick}
-            onKeyDown={handleReaderSurfaceKey}
-            onPageTouchStart={handleReaderFlipTouchStart}
-            onPageTouchEnd={handleReaderFlipTouchEnd}
-            onTextTouchStart={readerMode === 'text' ? handleReadableTouchStart : undefined}
-            onTextTouchMove={readerMode === 'text' ? handleReadableTouchMove : undefined}
-            onTextTouchEnd={readerMode === 'text' ? handleReadableTouchEnd : undefined}
-            onTextContextMenu={readerMode === 'text' ? handleReadableContextMenu : undefined}
-          />
+          {readerMode === 'pdf'
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handlePdfViewerClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReaderTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; }} aria-label="PDF page. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
+            : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem` }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <div className="reader-action-dock-inner">
