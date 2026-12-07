@@ -417,6 +417,7 @@ export default function App() {
         onThemeChange={changeTheme}
         accountOpen={accountMenuOpen}
         onAccountToggle={() => setAccountMenuOpen(open => !open)}
+        autoHide={(activeTab === 'home' || activeTab === 'research' || activeTab === 'books') && !filtersOpen && !bookReaderOpen && !accountMenuOpen}
       />}
       <div className={`account-drawer-layer${accountMenuOpen ? ' is-open' : ''}`} aria-hidden={!accountMenuOpen}>
         <button className="account-drawer-backdrop" type="button" aria-label="Close account menu" tabIndex={accountMenuOpen ? 0 : -1} onClick={() => setAccountMenuOpen(false)} />
