@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -126,7 +126,7 @@ function formatExtractedPage(content) {
 function friendlyError(error) {
   const message = String(error?.message || '');
   if ((error?.code === 'PGRST205' && /user_book_folders|user_book_folder_memberships/i.test(message)) || (error?.code === 'PGRST204' && /folder_id/i.test(message))) {
-    return 'Book folders need a Supabase database update. Run supabase/migrations/202612080001_user_book_folders.sql and 202612080002_user_book_folder_memberships.sql in order in your Supabase SQL Editor, then refresh this page.';
+    return 'Book folders need a Supabase database update. Run supabase/migrations/202612080001_user_book_folders.sql, 202612080002_user_book_folder_memberships.sql, and 202612080003_user_book_folder_rename.sql in order in your Supabase SQL Editor, then refresh this page.';
   }
   if (error?.code === 'PGRST205' || /could not find the table ['"]?public\.user_books/i.test(message)) {
     return 'Book storage is not set up in Supabase yet. Run supabase/migrations/202612070001_user_books.sql in your Supabase SQL Editor, then refresh this page.';
@@ -217,6 +217,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderName, setFolderName] = useState('');
   const [folderCreating, setFolderCreating] = useState(false);
   const [folderSaving, setFolderSaving] = useState(false);
+  const [folderManagementOpen, setFolderManagementOpen] = useState(false);
+  const [folderEditingId, setFolderEditingId] = useState('');
+  const [folderEditingName, setFolderEditingName] = useState('');
+  const [folderUpdating, setFolderUpdating] = useState(false);
+  const [folderPendingRemoval, setFolderPendingRemoval] = useState(null);
+  const [folderDeleting, setFolderDeleting] = useState(false);
   const [selectedId, setSelectedId] = useState('');
   const [bookPendingRemoval, setBookPendingRemoval] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
@@ -231,6 +237,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [uploadStatus, setUploadStatus] = useState('');
   const [uploadFileName, setUploadFileName] = useState('');
   const [uploadFileSize, setUploadFileSize] = useState(0);
+  const [uploadResult, setUploadResult] = useState('');
   const [error, setError] = useState('');
   const [question, setQuestion] = useState('');
   const [readerConversation, setReaderConversation] = useState([]);
@@ -295,6 +302,29 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     return () => document.removeEventListener('fullscreenchange', updateFullscreen);
   }, []);
 
+  useLayoutEffect(() => {
+    if (!documentHandle) return undefined;
+    const layout = readerDocumentRef.current;
+    const toolbar = layout?.querySelector('.reader-sticky-toolbar');
+    const dock = layout?.querySelector('.reader-action-dock');
+    if (!layout || !toolbar || !dock) return undefined;
+    const updateReaderInsets = () => {
+      layout.style.setProperty('--reader-toolbar-height', `${readerChromeVisible ? toolbar.getBoundingClientRect().height : 0}px`);
+      layout.style.setProperty('--reader-dock-height', `${dock.getBoundingClientRect().height}px`);
+    };
+    updateReaderInsets();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateReaderInsets) : null;
+    observer?.observe(toolbar);
+    observer?.observe(dock);
+    window.addEventListener('resize', updateReaderInsets);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateReaderInsets);
+      layout.style.removeProperty('--reader-toolbar-height');
+      layout.style.removeProperty('--reader-dock-height');
+    };
+  }, [documentHandle, readerChromeVisible]);
+
   const loadBooks = useCallback(async () => {
     if (!supabase || !authUser) { setBooks([]); setFolders([]); return; }
     setLoading(true);
@@ -340,6 +370,42 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setFolderDialogOpen(false);
     }
     setFolderCreating(false);
+  }
+
+  async function renameFolder(folder) {
+    const name = folderEditingName.trim();
+    if (!name || !supabase || !authUser) return;
+    setFolderUpdating(true);
+    setError('');
+    const { data, error: updateError } = await supabase.from('user_book_folders').update({ name }).eq('id', folder.id).select('id,name,created_at').single();
+    if (updateError) {
+      const message = String(updateError.message || '');
+      if (updateError.code === '23505') setError('A folder with that name already exists.');
+      else if (updateError.code === '42501' || updateError.code === 'PGRST116' || /row-level security|permission denied/i.test(message)) {
+        setError('Folder renaming is not enabled in Supabase yet. Run supabase/migrations/202612080003_user_book_folder_rename.sql in the Supabase SQL Editor, then reload My Books.');
+      } else setError(friendlyError(updateError));
+    }
+    else {
+      setFolders(current => current.map(item => item.id === folder.id ? data : item));
+      setFolderEditingId('');
+      setFolderEditingName('');
+    }
+    setFolderUpdating(false);
+  }
+
+  async function deleteFolder(folder) {
+    if (!supabase || !authUser) return;
+    setFolderDeleting(true);
+    setError('');
+    const { error: deleteError } = await supabase.from('user_book_folders').delete().eq('id', folder.id);
+    if (deleteError) setError(friendlyError(deleteError));
+    else {
+      setFolders(current => current.filter(item => item.id !== folder.id));
+      setBooks(current => current.map(book => ({ ...book, folder_ids: (book.folder_ids || []).filter(id => id !== folder.id) })));
+      if (activeFolderId === folder.id) setActiveFolderId('all');
+      setFolderPendingRemoval(null);
+    }
+    setFolderDeleting(false);
   }
 
   function openBookFolders(book) {
@@ -533,44 +599,78 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }, [authUser?.id, documentHandle?.book?.id, pageNumber, readerMode]);
 
   async function uploadBook(event) {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files || []);
     event.target.value = '';
-    if (!file) return;
-    if (!authUser || !supabase) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
-    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) { setError('Choose a PDF file.'); return; }
-    if (file.size > MAX_FILE_BYTES) { setError('This PDF is larger than 50 MB. Choose a smaller file.'); return; }
-    setUploadFileName(file.name);
-    setUploadFileSize(file.size);
-    setUploadStatus('Preparing your PDF…');
-    setBusy(true);
+    if (!files.length) return;
+    setUploadResult('');
     setError('');
+    if (!authUser || !supabase) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
+
+    const validFiles = [];
+    const failedFiles = [];
+    for (const file of files) {
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        failedFiles.push(`${file.name}: choose a PDF file.`);
+      } else if (file.size > MAX_FILE_BYTES) {
+        failedFiles.push(`${file.name}: larger than 50 MB.`);
+      } else {
+        validFiles.push(file);
+      }
+    }
+    if (!validFiles.length) { setError(failedFiles.join(' ')); return; }
+
+    setUploadFileName('');
+    setUploadFileSize(0);
+    setUploadStatus('Preparing your PDFs…');
+    setBusy(true);
+    const uploadedBooks = [];
+    const folderId = activeFolderId !== 'all' ? activeFolderId : null;
     try {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.user?.id) throw new Error('Your sign-in has expired. Sign in again to upload a book.');
-      const id = crypto.randomUUID();
-      const path = `${session.user.id}/${id}.pdf`;
-      setUploadStatus('Uploading your PDF…');
-      const { error: uploadError } = await supabase.storage.from('user-books').upload(path, file, { contentType: 'application/pdf', upsert: false });
-      if (uploadError) throw uploadError;
-      const title = file.name.replace(/\.pdf$/i, '').trim().slice(0, 180) || 'Untitled book';
-      setUploadStatus('Adding it to your bookshelf…');
-      const folderId = activeFolderId !== 'all' ? activeFolderId : null;
-      const { data, error: insertError } = await supabase.from('user_books').insert({ id, title, storage_path: path, file_size: file.size }).select('id,title,storage_path,file_size,page_count,created_at').single();
-      if (insertError) {
-        await supabase.storage.from('user-books').remove([path]);
-        throw insertError;
+      for (const [index, file] of validFiles.entries()) {
+        setUploadFileName(file.name);
+        setUploadFileSize(file.size);
+        setUploadStatus(validFiles.length > 1 ? `Uploading PDF ${index + 1} of ${validFiles.length}…` : 'Uploading your PDF…');
+        let path = '';
+        try {
+          const id = crypto.randomUUID();
+          path = `${session.user.id}/${id}.pdf`;
+          const { error: uploadError } = await supabase.storage.from('user-books').upload(path, file, { contentType: 'application/pdf', upsert: false });
+          if (uploadError) throw uploadError;
+          const title = file.name.replace(/\.pdf$/i, '').trim().slice(0, 180) || 'Untitled book';
+          setUploadStatus(validFiles.length > 1 ? `Adding PDF ${index + 1} of ${validFiles.length} to your bookshelf…` : 'Adding it to your bookshelf…');
+          const { data, error: insertError } = await supabase.from('user_books').insert({ id, title, storage_path: path, file_size: file.size }).select('id,title,storage_path,file_size,page_count,created_at').single();
+          if (insertError) {
+            await supabase.storage.from('user-books').remove([path]);
+            throw insertError;
+          }
+          data.folder_ids = [];
+          if (folderId) {
+            const assignment = await supabase.from('user_book_folder_memberships').insert({ book_id: id, folder_id: folderId, user_id: session.user.id });
+            if (!assignment.error) data.folder_ids = [folderId];
+            else failedFiles.push(`${file.name}: uploaded, but could not add it to the selected folder.`);
+          }
+          uploadedBooks.push(data);
+        } catch (fileError) {
+          failedFiles.push(`${file.name}: ${friendlyError(fileError)}`);
+          if (path) {
+            // A failed metadata insert is cleaned up above; this safely handles other partial failures.
+            const { data: existing } = await supabase.from('user_books').select('id').eq('storage_path', path).maybeSingle();
+            if (!existing) await supabase.storage.from('user-books').remove([path]);
+          }
+        }
       }
-      let folderAssignmentError = null;
-      if (folderId) {
-        const assignment = await supabase.from('user_book_folder_memberships').insert({ book_id: id, folder_id: folderId, user_id: session.user.id });
-        folderAssignmentError = assignment.error;
-        if (!folderAssignmentError) data.folder_ids = [folderId];
+
+      if (uploadedBooks.length) setBooks(current => [...uploadedBooks, ...current]);
+      if (validFiles.length === 1 && uploadedBooks.length === 1 && failedFiles.length === 0) {
+        setUploadStatus('Opening your book…');
+        await openBook(uploadedBooks[0]);
+      } else if (uploadedBooks.length) {
+        setUploadResult(`${uploadedBooks.length} PDF${uploadedBooks.length === 1 ? '' : 's'} uploaded to your bookshelf.`);
       }
-      setBooks(current => [data, ...current]);
-      setUploadStatus('Opening your book…');
-      await openBook(data);
-      if (folderAssignmentError) setError(friendlyError(folderAssignmentError));
+      if (failedFiles.length) setError(failedFiles.join(' '));
     } catch (uploadError) { setError(friendlyError(uploadError)); }
     finally {
       if (fileInput.current) fileInput.current.value = '';
@@ -767,10 +867,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     lookupWordAtPoint(event.clientX, event.clientY);
   }
 
-  function handlePdfViewerClick(event) {
-    toggleReaderChrome();
-  }
-
   function handleReaderTouchStart(event) {
     if (event.touches.length !== 1) { readerTouchStartRef.current = null; return; }
     const touch = event.touches[0];
@@ -810,14 +906,16 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       {authLoading && <div className="research-state reader-signin" role="status"><h2>Restoring your bookshelf…</h2></div>}
       {!authLoading && !authUser && <div className="research-state reader-signin"><h2>Your private book shelf</h2><p>Sign in to upload PDFs and keep them in your account.</p><button className="btn primary" type="button" onClick={() => onRequireLogin?.('Sign in to upload and read your books.')}>Sign in</button></div>}
       {error && <div className="note" role="alert">{error}</div>}
+      {uploadResult && <div className="note info" role="status">{uploadResult}</div>}
       {!authLoading && authUser && <>
         <div className="reader-library-title reader-folder-toolbar">
           <nav className="reader-folder-tabs" aria-label="Book folders">
             <button type="button" className={activeFolderId === 'all' ? 'is-active' : ''} aria-pressed={activeFolderId === 'all'} onClick={() => setActiveFolderId('all')}><span>All books</span></button>
             {folders.map(folder => <button type="button" key={folder.id} className={activeFolderId === folder.id ? 'is-active' : ''} aria-pressed={activeFolderId === folder.id} onClick={() => setActiveFolderId(folder.id)}><span>{folder.name}</span></button>)}
+            {folders.length > 0 && <button className="reader-library-refresh-inline reader-manage-folders-button" type="button" onClick={() => { setFolderEditingId(''); setFolderEditingName(''); setFolderManagementOpen(true); }} aria-label="Manage folders" title="Manage folders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="11" cy="17" r="1.5"/></svg></button>}
             <button className="reader-library-refresh-inline reader-create-folder-button" type="button" onClick={() => { setFolderName(''); setFolderDialogBook(null); setFolderDialogOpen(true); }} aria-label="Create folder" title="Create folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10.5v6m-3-3h6"/></svg></button>
           </nav>
-          <input ref={fileInput} type="file" accept="application/pdf,.pdf" hidden onChange={uploadBook} />
+          <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={uploadBook} />
         </div>
         {loading && books.length === 0 && <div className="research-state" role="status">Loading your books…</div>}
         {!loading && books.length === 0 && <div className="research-state"><h2>No PDFs yet</h2><p>Upload a PDF to add your first book.</p></div>}
@@ -833,7 +931,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>
           <button type="button" className="reader-book-delete" aria-label={`Delete ${book.title}`} title={`Delete ${book.title}`} onClick={() => setBookPendingRemoval(book)} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
         </article>)}</div>
-      <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDF' : 'Upload PDF'} title={busy ? 'Uploading PDF' : 'Upload PDF'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
+      <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDFs' : 'Upload PDFs'} title={busy ? 'Uploading PDFs' : 'Upload PDFs'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
       </>}
     </> : <>
       <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}`} ref={readerDocumentRef}>
@@ -851,8 +949,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </header>
             <div className="reader-top-tools">
               <nav className="reader-mode-tabs" aria-label="Reading mode">
-                <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => setReaderMode('pdf')}>PDF view</button>
-                <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => setReaderMode('text')}>Readable text</button>
+                <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF view</button>
+                <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Readable text</button>
               </nav>
               <div className="reader-pdf-zoom" aria-label="Reader controls">
                 <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.6} onClick={() => setZoom(value => Math.max(0.6, Math.round((value - 0.2) * 10) / 10))}>−</button>
@@ -863,7 +961,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </div>
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handlePdfViewerClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReaderTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; }} aria-label="PDF page. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
             : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem` }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
@@ -892,10 +990,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </div>
       </section>
     </div>}
-    {dictionaryLookup && documentHandle && readerMode === 'text' && <aside className="reader-dictionary-popover" ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px` }}>
+    {dictionaryLookup && documentHandle && <aside className="reader-dictionary-popover" ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px` }}>
       <header><div><h2>{dictionaryLookup.word}</h2>{dictionaryLookup.phonetic && <span>{dictionaryLookup.phonetic}</span>}</div><button type="button" aria-label="Close definition" onClick={() => setDictionaryLookup(null)}>×</button></header>
       {dictionaryLookup.loading ? <p role="status">Looking up definition…</p> : dictionaryLookup.error ? <p role="status">{dictionaryLookup.error}</p> : <ol>{dictionaryLookup.definitions?.map((definition, index) => <li key={`${definition.partOfSpeech}-${index}`}><span>{definition.partOfSpeech}</span><p>{definition.definition}</p>{definition.example && <blockquote>“{definition.example}”</blockquote>}</li>)}</ol>}
-      <footer>Definitions from <a href="https://dictionaryapi.dev/" target="_blank" rel="noreferrer">Free Dictionary API</a></footer>
     </aside>}
     {uploadStatus && createPortal(
       <div className="reader-upload-overlay" role="presentation">
@@ -923,6 +1020,42 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </> : <label className="auth-field" htmlFor="newBookFolderName">Folder name<input id="newBookFolderName" type="text" value={folderName} onChange={event => setFolderName(event.target.value)} maxLength={60} required autoFocus placeholder="e.g. Psychology" /></label>}
           <div className="account-confirm-actions"><button className="btn" type="button" onClick={() => { setFolderDialogOpen(false); setFolderDialogBook(null); }} disabled={folderCreating || folderSaving}>Cancel</button><button className="btn primary" type="submit" disabled={folderDialogBook ? folderSaving || folders.length === 0 : folderCreating || !folderName.trim()}>{folderDialogBook ? folderSaving ? 'Saving…' : 'Save folders' : folderCreating ? 'Creating…' : 'Create folder'}</button></div>
         </form>
+      </div>,
+      document.body
+    )}
+    {folderManagementOpen && createPortal(
+      <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !folderUpdating && !folderDeleting) setFolderManagementOpen(false); }}>
+        <section className="auth-dialog account-confirm-dialog reader-folder-dialog reader-folder-management" role="dialog" aria-modal="true" aria-labelledby="manageBookFoldersTitle">
+          <button className="auth-close" type="button" aria-label="Close folder management" onClick={() => !folderUpdating && !folderDeleting && setFolderManagementOpen(false)} disabled={folderUpdating || folderDeleting}>×</button>
+          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg></div><h2 id="manageBookFoldersTitle">Manage folders</h2></div>
+          <p className="auth-intro">Rename folders or remove a folder from your list. Its PDFs will remain in All books.</p>
+          {error && <p className="reader-error" role="alert">{error}</p>}
+          <div className="reader-folder-management-list">
+            {folders.map(folder => <div className="reader-folder-management-row" key={folder.id}>
+              {folderEditingId === folder.id ? <>
+                <input aria-label={`Rename ${folder.name}`} value={folderEditingName} maxLength={60} autoFocus onChange={event => setFolderEditingName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); renameFolder(folder); } if (event.key === 'Escape') { setFolderEditingId(''); setFolderEditingName(''); } }} />
+                <button type="button" className="reader-folder-manage-action" aria-label={`Save name for ${folder.name}`} title="Save name" onClick={() => renameFolder(folder)} disabled={folderUpdating || !folderEditingName.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg></button>
+              </> : <>
+                <span className="reader-folder-management-name">{folder.name}</span>
+                <button type="button" className="reader-folder-manage-action" aria-label={`Rename ${folder.name}`} title="Rename folder" onClick={() => { setFolderEditingId(folder.id); setFolderEditingName(folder.name); setError(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg></button>
+                <button type="button" className="reader-folder-manage-action is-danger" aria-label={`Delete ${folder.name}`} title="Delete folder" onClick={() => setFolderPendingRemoval(folder)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+              </>}
+            </div>)}
+          </div>
+          <div className="account-confirm-actions"><button className="btn" type="button" onClick={() => setFolderManagementOpen(false)} disabled={folderUpdating || folderDeleting}>Done</button></div>
+        </section>
+      </div>,
+      document.body
+    )}
+    {folderPendingRemoval && createPortal(
+      <div className="auth-overlay account-confirm-overlay reader-folder-delete-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !folderDeleting) setFolderPendingRemoval(null); }}>
+        <section className="auth-dialog account-confirm-dialog library-unsave-confirm book-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby="deleteFolderTitle" aria-describedby="deleteFolderDescription">
+          <button className="auth-close" type="button" aria-label="Cancel deleting folder" onClick={() => !folderDeleting && setFolderPendingRemoval(null)} disabled={folderDeleting}>×</button>
+          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></div><h2 id="deleteFolderTitle">Delete this folder?</h2></div>
+          <p className="auth-intro" id="deleteFolderDescription">Delete “{folderPendingRemoval.name}”? Any PDFs in it will stay in All books, and only this folder assignment will be removed.</p>
+          {error && <p className="reader-error" role="alert">{error}</p>}
+          <div className="account-confirm-actions"><button className="btn" type="button" onClick={() => setFolderPendingRemoval(null)} disabled={folderDeleting}>Cancel</button><button className="btn primary" type="button" onClick={() => deleteFolder(folderPendingRemoval)} disabled={folderDeleting}>{folderDeleting ? 'Deleting…' : 'Delete folder'}</button></div>
+        </section>
       </div>,
       document.body
     )}

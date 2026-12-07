@@ -20,6 +20,18 @@ import { useAuth } from './features/auth/AuthProvider.jsx';
 import { readSharedArticle } from './shared/sharedArticle.js';
 
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
+const ACTIVE_TAB_STORAGE_KEY = 'onh_active_tab';
+const VALID_APP_TABS = new Set(['home', 'research', 'books', 'ask', 'library']);
+
+function readActiveTab() {
+  if (readSharedArticle()) return 'home';
+  try {
+    const storedTab = window.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+    return VALID_APP_TABS.has(storedTab) ? storedTab : 'home';
+  } catch {
+    return 'home';
+  }
+}
 
 function isResearchArticle(article) {
   return article?.kind === 'research';
@@ -30,7 +42,7 @@ export default function App() {
   const [preferences, setPreferences] = useState(loadPreferences);
   const [draftPreferences, setDraftPreferences] = useState(preferences);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, setActiveTab] = useState(readActiveTab);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [bookReaderOpen, setBookReaderOpen] = useState(false);
   const readerIsVisible = activeTab === 'books' && bookReaderOpen;
@@ -175,6 +187,14 @@ export default function App() {
     document.documentElement.dataset.theme = preferences.theme;
     savePreferences(preferences);
   }, [preferences]);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // Keep navigation usable when browser storage is unavailable.
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     document.body.classList.toggle('filters-open', filtersOpen);
