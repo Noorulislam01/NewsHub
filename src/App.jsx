@@ -8,7 +8,7 @@ import RefreshButton from './components/RefreshButton.jsx';
 import ToolsPage from './components/ToolsPage.jsx';
 import AskNewsPage from './features/news/components/AskNewsPage.jsx';
 import ResearchPapersPage from './features/news/components/ResearchPapersPage.jsx';
-import BooksPage, { READER_PROGRESS_STORAGE_KEY } from './features/books/BooksPage.jsx';
+import BooksPage from './features/books/BooksPage.jsx';
 import { loadPreferences, savePreferences } from './features/preferences/preferences.js';
 import { CATEGORIES, DEFAULT_PAPERS, SOURCES } from './features/news/newsSources.js';
 import { useSavedArticles } from './features/library/useSavedArticles.js';
@@ -20,23 +20,9 @@ import { useAuth } from './features/auth/AuthProvider.jsx';
 import { readSharedArticle } from './shared/sharedArticle.js';
 
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
-const ACTIVE_TAB_KEY = 'inh_active_tab';
-const APP_TABS = new Set(['home', 'library', 'ask', 'research', 'books']);
 
 function isResearchArticle(article) {
   return article?.kind === 'research';
-}
-
-function getInitialTab() {
-  if (new URL(window.location.href).searchParams.has('shared')) return 'home';
-  try {
-    const readerProgress = JSON.parse(window.localStorage.getItem(READER_PROGRESS_STORAGE_KEY) || 'null');
-    if (readerProgress?.readerOpen && readerProgress.bookId) return 'books';
-    const savedTab = window.sessionStorage.getItem(ACTIVE_TAB_KEY);
-    return APP_TABS.has(savedTab) ? savedTab : 'home';
-  } catch {
-    return 'home';
-  }
 }
 
 /** React owns the application UI and news feed lifecycle. */
@@ -44,7 +30,7 @@ export default function App() {
   const [preferences, setPreferences] = useState(loadPreferences);
   const [draftPreferences, setDraftPreferences] = useState(preferences);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState(getInitialTab);
+  const [activeTab, setActiveTab] = useState('home');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [bookReaderOpen, setBookReaderOpen] = useState(false);
   const startupRefreshPolicy = useRef(null);
@@ -188,14 +174,6 @@ export default function App() {
     document.documentElement.dataset.theme = preferences.theme;
     savePreferences(preferences);
   }, [preferences]);
-
-  useEffect(() => {
-    try {
-      window.sessionStorage.setItem(ACTIVE_TAB_KEY, activeTab);
-    } catch {
-      // Keep navigation usable when browser storage is unavailable.
-    }
-  }, [activeTab]);
 
   useEffect(() => {
     document.body.classList.toggle('filters-open', filtersOpen);
