@@ -963,5 +963,5 @@ body.app-header-hidden .reader-folder-toolbar{top:0}
 .reader-folder-dialog .auth-field{margin-top:18px}
 @media(max-width:700px){.reader-folder-toolbar{top:62px}}
 @media(max-width:520px){.reader-folder-toolbar{gap:8px}.reader-folder-tabs{gap:7px;padding:2px 0}.reader-folder-tabs button{min-height:40px;padding:7px 11px;font-size:.79rem}.reader-create-folder-button{width:40px;height:40px;flex-basis:40px}}
-.reader-document-full .reader-text{width:min(calc(100% - 24px),1000px);margin:16px auto 80px}
-@media(max-width:760px){.reader-document-full .reader-text{width:calc(100% - 16px);margin:12px auto 76px}}
+.reader-document-full .reader-text{width:min(calc(100% - 24px),1000px);margin:16px auto 0;padding-bottom:24px}
+@media(max-width:760px){.reader-document-full .reader-text{width:calc(100% - 16px);margin:12px auto 0;padding-bottom:24px}}
