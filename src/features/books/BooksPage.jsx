@@ -212,6 +212,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [readerMode, setReaderMode] = useState('pdf');
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
   const [pageNumber, setPageNumber] = useState(1);
+  const pageNumberRef = useRef(1);
+  const [pageTurn, setPageTurn] = useState({ direction: '', mode: 'pdf', sequence: 0 });
   const [pageInput, setPageInput] = useState('1');
   const [pageText, setPageText] = useState('');
   const [loading, setLoading] = useState(false);
@@ -295,9 +297,16 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   useEffect(() => { loadBooks(); }, [loadBooks]);
 
-  const readPage = useCallback(async (pdf, page) => {
+  const readPage = useCallback(async (pdf, page, animateTurn = false) => {
     if (!pdf) return;
     const targetPage = Math.max(1, Math.min(pdf.numPages, Math.trunc(Number(page) || 1)));
+    const previousPage = pageNumberRef.current;
+    pageNumberRef.current = targetPage;
+    setPageTurn(current => ({
+      sequence: current.sequence + 1,
+      direction: animateTurn && targetPage !== previousPage ? (targetPage > previousPage ? 'forward' : 'backward') : '',
+      mode: readerMode
+    }));
     setPageNumber(targetPage);
     setPageInput(String(targetPage));
     setPageText('');
@@ -308,7 +317,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const text = formatExtractedPage(content);
       setPageText(text.slice(0, MAX_PAGE_TEXT));
     } catch (readError) { setError(friendlyError(readError)); }
-  }, []);
+  }, [readerMode]);
 
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
@@ -358,6 +367,25 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (!authUser?.id || !documentHandle?.book?.id) return;
     saveReaderProgress(authUser.id, documentHandle.book.id, pageNumber, readerMode, true);
   }, [authUser?.id, documentHandle?.book?.id, pageNumber, readerMode]);
+
+  useEffect(() => {
+    if (!pageTurn.direction) return undefined;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return undefined;
+    const surface = readerDocumentRef.current?.querySelector(pageTurn.mode === 'pdf' ? '.reader-pdf-viewer' : '.reader-text');
+    if (!surface?.animate) return undefined;
+    const forward = pageTurn.direction === 'forward';
+    const animation = surface.animate([
+      {
+        transform: `perspective(1400px) rotateY(${forward ? '-62deg' : '62deg'}) translateX(${forward ? '2%' : '-2%'})`,
+        transformOrigin: forward ? 'right center' : 'left center',
+        opacity: 0.72,
+        filter: `brightness(.76) drop-shadow(${forward ? '-18px' : '18px'} 0 12px rgba(0,0,0,.28))`
+      },
+      { transform: 'perspective(1400px) rotateY(0deg) translateX(0)', opacity: 1, filter: 'brightness(1) drop-shadow(0 0 0 transparent)' }
+    ], { duration: 420, easing: 'cubic-bezier(.2,.72,.25,1)' });
+    animation.onfinish = () => animation.cancel();
+    return () => animation.cancel();
+  }, [pageTurn.direction, pageTurn.mode, pageTurn.sequence]);
 
   async function uploadBook(event) {
     const file = event.target.files?.[0];
@@ -595,7 +623,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (Math.abs(deltaX) < 60 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
     ignoreReaderClickUntilRef.current = Date.now() + 500;
     if (event.cancelable) event.preventDefault();
-    readPage(documentHandle.pdf, pageNumber + (deltaX < 0 ? 1 : -1));
+    readPage(documentHandle.pdf, pageNumber + (deltaX < 0 ? 1 : -1), true);
   }
 
   function handleReaderSurfaceKey(event) {
@@ -633,7 +661,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <header className="reader-document-header">
               <button className="reader-back-button" type="button" onClick={() => { markReaderClosed(); setDocumentHandle(null); setPageText(''); setReaderConversation([]); setAssistantSheetOpen(false); pdfRef.current?.destroy?.(); pdfRef.current = null; onReaderOpenChange?.(false); }} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
-              <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput); }} aria-label="Go to a page">
+              <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput, true); }} aria-label="Go to a page">
                 <label htmlFor="readerPageNumber">Page</label>
                 <input id="readerPageNumber" type="number" inputMode="numeric" min="1" max={documentHandle.pdf.numPages} value={pageInput} onChange={event => setPageInput(event.target.value)} aria-label="Page number" />
                 <span>of {documentHandle.pdf.numPages}</span>
