@@ -799,6 +799,9 @@ main.book-reader-open{width:100%;max-width:none;margin:0;padding:0 0 calc(var(--
 .reader-open-layout{--reader-toolbar-height:104px}
 .reader-sticky-toolbar{top:0}
 .reader-pdf-stage{width:100%;height:calc(100dvh - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;max-height:none;overflow:auto;display:flex;align-items:safe center;justify-content:center;padding:0;background:var(--bg);overscroll-behavior:contain;touch-action:pan-x pan-y pinch-zoom}
+/* PDF.js paints the canvas and selectable text asynchronously. Prevent browser
+   scroll anchoring from shifting the centered page as those layers settle. */
+main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-frame{overflow-anchor:none}
 .reader-pdf-stage canvas{display:block;flex:none;max-width:none;margin:0;background:#fff;box-shadow:none}
 @media(max-width:760px){.reader-open-layout{--reader-toolbar-height:96px}.reader-sticky-toolbar{top:0}.reader-pdf-stage{height:calc(100dvh - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;overflow:auto;touch-action:pan-x pan-y pinch-zoom}}
 .reader-document-full .reader-text{width:min(calc(100% - 48px),1000px);margin:24px auto 80px;padding:12px 0;border:0;border-radius:0;background:transparent;box-shadow:none}
@@ -876,6 +879,7 @@ main.book-reader-open{width:100%;max-width:none;margin:0;padding:0 0 calc(var(--
 .reader-pdf-text-layer.textLayer>:not(.markedContent),.reader-pdf-text-layer.textLayer .markedContent span:not(.markedContent){z-index:1;--font-height:0;font-size:calc(var(--text-scale-factor)*var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .reader-pdf-text-layer.textLayer .markedContent{display:contents}
 .reader-dictionary-popover{position:fixed;z-index:360;width:min(340px,calc(100vw - 24px));max-height:min(300px,42dvh);overflow:auto;overscroll-behavior:contain;padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 14px 42px rgba(0,0,0,.38);font:400 .92rem/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.reader-dictionary-popover.is-mobile-pdf-lookup{right:12px;width:auto;border-radius:18px;box-shadow:0 10px 32px rgba(0,0,0,.32)}
 .reader-dictionary-popover{scrollbar-width:none;-ms-overflow-style:none}
 .reader-dictionary-popover::-webkit-scrollbar{display:none;width:0;height:0}
 .reader-dictionary-popover>header{position:static;inset:auto;z-index:auto;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 10px;padding:0;border:0;background:transparent;color:inherit}
@@ -948,6 +952,19 @@ body.app-header-hidden .reader-folder-toolbar{top:0}
 .reader-folder-tabs .reader-manage-folders-button:hover:not(:disabled){border-color:var(--accent);background:var(--chip);color:var(--accent)}
 .reader-book-card{display:grid;grid-template-columns:minmax(0,1fr) 40px;grid-template-areas:"open delete" "folders folders";align-items:center;gap:10px 12px}
 .reader-book-card .reader-book-open{grid-area:open;width:100%;min-width:0}
+.reader-action-dock{padding-top:11px;padding-bottom:calc(11px + env(safe-area-inset-bottom,0px))}
+.reader-action-dock-inner>.reader-summary-button{min-height:52px;font-size:1rem;font-weight:700}
+.reader-action-dock .reader-question-form{min-height:62px}
+.reader-action-dock .reader-question-form input{min-height:52px}
+.reader-action-dock .reader-question-form button.reader-question-submit{width:50px!important;height:50px!important;min-width:50px!important;max-width:50px!important;min-height:50px!important;max-height:50px!important;flex:0 0 50px!important;border:0!important;border-radius:50%!important;background:var(--accent)!important;color:var(--accent-ink,#12151c)!important;box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 28%,transparent)}
+.reader-action-dock .reader-question-submit svg{width:23px;height:23px}
+@media(max-width:520px){.reader-action-dock{padding-top:10px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}.reader-action-dock-inner>.reader-summary-button{min-height:48px}.reader-action-dock .reader-question-form{min-height:58px}.reader-action-dock .reader-question-form input{min-height:46px}.reader-action-dock .reader-question-form button.reader-question-submit{width:46px!important;height:46px!important;min-width:46px!important;max-width:46px!important;min-height:46px!important;max-height:46px!important;flex:0 0 46px!important}.reader-action-dock .reader-question-submit svg{width:22px;height:22px}}
+@media(max-width:420px){.reader-action-dock .reader-question-form button.reader-question-submit{width:44px!important;height:44px!important;min-width:44px!important;max-width:44px!important;min-height:44px!important;max-height:44px!important;flex:0 0 44px!important}}
+.reader-action-dock-inner{grid-template-columns:minmax(96px,.55fr) minmax(0,1.45fr);gap:8px 12px}
+.reader-action-dock-inner>.reader-summary-button{padding-right:6px;padding-left:6px}
+.reader-action-dock .reader-question-form{padding:6px}
+.reader-action-dock .reader-question-form input{padding-right:18px;padding-left:18px}
+@media(max-width:520px){.reader-action-dock-inner{grid-template-columns:minmax(96px,.55fr) minmax(0,1.45fr);gap:6px 8px}.reader-action-dock-inner>.reader-summary-button{padding-right:4px;padding-left:4px;font-size:.9rem}.reader-action-dock .reader-question-form{padding:5px}.reader-action-dock .reader-question-form input{padding-right:14px;padding-left:14px;font-size:.82rem}}
 .reader-book-folder-row{grid-area:folders;min-width:0;display:flex;align-items:center;gap:8px}
 .reader-book-folder-tags{min-width:0;flex:1;display:flex;flex-wrap:wrap;gap:6px}
 .reader-book-folder-tag{max-width:100%;padding:4px 9px;overflow:hidden;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));border-radius:999px;background:color-mix(in srgb,var(--accent) 10%,var(--surface));color:var(--mute);font:600 .72rem/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;text-overflow:ellipsis;white-space:nowrap}

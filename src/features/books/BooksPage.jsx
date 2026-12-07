@@ -257,6 +257,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const readerLastTapRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
   const dictionaryRequestIdRef = useRef(0);
+  const dictionaryAutoScrollUntilRef = useRef(0);
   const restoredReaderForUserRef = useRef('');
   const ignoreReaderClickUntilRef = useRef(0);
 
@@ -280,6 +281,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       }
       if (event.type === 'pointerdown' && dictionaryPopoverRef.current?.contains(event.target)) return;
       if (event.type === 'scroll' && dictionaryPopoverRef.current?.contains(event.target)) return;
+      if (event.type === 'scroll' && Date.now() < dictionaryAutoScrollUntilRef.current) return;
       if (event.type === 'scroll' || event.type === 'resize' || event.type === 'pointerdown') setDictionaryLookup(null);
     };
     document.addEventListener('pointerdown', dismiss);
@@ -780,14 +782,35 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   async function showWordDefinition(word, rect) {
     const normalizedWord = String(word || '').trim().replace(/^['’\-]+|['’\-]+$/g, '');
     if (!normalizedWord || normalizedWord.length > 60) return;
+    const mobilePdfLookup = readerMode === 'pdf' && window.matchMedia('(max-width: 760px)').matches;
     const width = Math.min(340, window.innerWidth - 24);
-    const estimatedHeight = Math.min(300, window.innerHeight * 0.42);
-    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-    let top = rect.bottom + 9;
-    if (top + estimatedHeight > window.innerHeight - 12) top = Math.max(12, rect.top - estimatedHeight - 9);
+    const left = mobilePdfLookup ? 12 : Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+    const gap = 10;
+    const edge = 12;
+    const desiredHeight = Math.min(300, window.innerHeight * 0.42);
+    let maxHeight;
+    let top;
+    if (mobilePdfLookup) {
+      const dockTop = readerDocumentRef.current?.querySelector('.reader-action-dock')?.getBoundingClientRect().top ?? window.innerHeight;
+      maxHeight = Math.min(desiredHeight, Math.max(0, dockTop - edge - gap));
+      top = Math.max(edge, dockTop - maxHeight - gap);
+      const safeSelectionBottom = top - gap;
+      if (rect.bottom > safeSelectionBottom) {
+        const stage = readerDocumentRef.current?.querySelector('.reader-pdf-stage');
+        dictionaryAutoScrollUntilRef.current = Date.now() + 300;
+        stage?.scrollBy({ top: rect.bottom - safeSelectionBottom, behavior: 'auto' });
+      }
+    } else {
+      const spaceAbove = Math.max(0, rect.top - edge - gap);
+      const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - edge - gap);
+      const placeBelow = spaceBelow >= desiredHeight || spaceBelow >= spaceAbove;
+      const availableSpace = placeBelow ? spaceBelow : spaceAbove;
+      maxHeight = Math.min(desiredHeight, availableSpace);
+      top = placeBelow ? rect.bottom + gap : rect.top - gap - maxHeight;
+    }
     const requestId = ++dictionaryRequestIdRef.current;
     const cached = dictionaryCache.get(normalizedWord.toLocaleLowerCase());
-    setDictionaryLookup({ word: normalizedWord, position: { left, top }, loading: !cached, ...(cached || {}) });
+    setDictionaryLookup({ word: normalizedWord, position: { left, top, maxHeight, mobile: mobilePdfLookup }, loading: !cached, ...(cached || {}) });
     if (cached) return;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 8000);
@@ -966,7 +989,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <div className="reader-action-dock-inner">
-            <button className="btn reader-summary-button" type="button" onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize this page'}</button>
+            <button className="btn reader-summary-button" type="button" onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
               <input value={question} onChange={event => setQuestion(event.target.value)} placeholder="Ask Gemini about anything…" aria-label="Ask Gemini a question" />
               <button className="btn primary reader-question-submit" type="submit" aria-label={assistantBusy && answerKind === 'question' ? 'Gemini is thinking' : 'Ask Gemini'} title="Ask Gemini" disabled={assistantBusy || !question.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg></button>
@@ -990,7 +1013,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </div>
       </section>
     </div>}
-    {dictionaryLookup && documentHandle && <aside className="reader-dictionary-popover" ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px` }}>
+    {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
       <header><div><h2>{dictionaryLookup.word}</h2>{dictionaryLookup.phonetic && <span>{dictionaryLookup.phonetic}</span>}</div><button type="button" aria-label="Close definition" onClick={() => setDictionaryLookup(null)}>×</button></header>
       {dictionaryLookup.loading ? <p role="status">Looking up definition…</p> : dictionaryLookup.error ? <p role="status">{dictionaryLookup.error}</p> : <ol>{dictionaryLookup.definitions?.map((definition, index) => <li key={`${definition.partOfSpeech}-${index}`}><span>{definition.partOfSpeech}</span><p>{definition.definition}</p>{definition.example && <blockquote>“{definition.example}”</blockquote>}</li>)}</ol>}
     </aside>}
