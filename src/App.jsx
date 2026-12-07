@@ -33,6 +33,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('home');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [bookReaderOpen, setBookReaderOpen] = useState(false);
+  const readerIsVisible = activeTab === 'books' && bookReaderOpen;
   const startupRefreshPolicy = useRef(null);
   if (startupRefreshPolicy.current === null) {
     const navigationType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type;
@@ -390,12 +391,12 @@ export default function App() {
 
   return (
     <>
-      {!bookReaderOpen && <AppHeader
+      {!readerIsVisible && <AppHeader
         theme={preferences.theme}
         onThemeChange={changeTheme}
         accountOpen={accountMenuOpen}
         onAccountToggle={() => setAccountMenuOpen(open => !open)}
-        autoHide={(activeTab === 'home' || activeTab === 'research' || activeTab === 'books') && !filtersOpen && !bookReaderOpen && !accountMenuOpen}
+        autoHide={(activeTab === 'home' || activeTab === 'research' || activeTab === 'books') && !filtersOpen && !readerIsVisible && !accountMenuOpen}
       />}
       <div className={`account-drawer-layer${accountMenuOpen ? ' is-open' : ''}`} aria-hidden={!accountMenuOpen}>
         <button className="account-drawer-backdrop" type="button" aria-label="Close account menu" tabIndex={accountMenuOpen ? 0 : -1} onClick={() => setAccountMenuOpen(false)} />
@@ -413,7 +414,7 @@ export default function App() {
         onClear={clearFilters}
         onCancel={cancelFilters}
       />
-      <main id="contentMain" className={`${activeTab === 'ask' ? 'ask-tab-mode' : ''}${bookReaderOpen ? ' book-reader-open' : ''}`}>
+      <main id="contentMain" className={`${activeTab === 'ask' ? 'ask-tab-mode' : ''}${readerIsVisible ? ' book-reader-open' : ''}`}>
         {activeTab === 'home' && <div className="stats ui">
           <span>Articles: <b>{feed.groups.length}</b></span>
           <span>Newspapers selected: <b>{preferences.papers.length}</b></span>
@@ -551,7 +552,7 @@ export default function App() {
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" /><path d="m15.4 15.4 4.1 4.1" /></svg>
         </button>
       </form>}
-      {!bookReaderOpen && <BottomNavigation
+      {!readerIsVisible && <BottomNavigation
         activeTab={activeTab}
         savedCount={savedArticles.length}
         authUser={auth.user}
