@@ -574,27 +574,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function handlePdfViewerClick(event) {
-    if (event.target.closest('.reader-pdf-text-layer')) handleReadableTextClick(event);
-    else toggleReaderChrome();
-  }
-
-  function handlePdfTouchStart(event) {
-    handleReaderTouchStart(event);
-    if (!event.target.closest('.reader-pdf-text-layer')) return;
-    window.clearTimeout(dictionaryLongPressTimerRef.current);
-    if (event.touches.length !== 1) return;
-    const touch = event.touches[0];
-    const point = { x: touch.clientX, y: touch.clientY };
-    dictionaryLongPressTimerRef.current = window.setTimeout(() => {
-      ignoreReaderClickUntilRef.current = Date.now() + 600;
-      lookupWordAtPoint(point.x, point.y);
-      dictionaryLongPressTimerRef.current = null;
-    }, 600);
-  }
-
-  function handlePdfContextMenu(event) {
-    if (!event.target.closest('.reader-pdf-text-layer')) return;
-    handleReadableContextMenu(event);
+    toggleReaderChrome();
   }
 
   function handleReaderTouchStart(event) {
@@ -674,7 +654,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </div>
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handlePdfViewerClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handlePdfTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handlePdfContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handlePdfViewerClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReaderTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; }} aria-label="PDF page. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
             : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem` }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
@@ -703,7 +683,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </div>
       </section>
     </div>}
-    {dictionaryLookup && documentHandle && <aside className="reader-dictionary-popover" ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px` }}>
+    {dictionaryLookup && documentHandle && readerMode === 'text' && <aside className="reader-dictionary-popover" ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px` }}>
       <header><div><h2>{dictionaryLookup.word}</h2>{dictionaryLookup.phonetic && <span>{dictionaryLookup.phonetic}</span>}</div><button type="button" aria-label="Close definition" onClick={() => setDictionaryLookup(null)}>×</button></header>
       {dictionaryLookup.loading ? <p role="status">Looking up definition…</p> : dictionaryLookup.error ? <p role="status">{dictionaryLookup.error}</p> : <ol>{dictionaryLookup.definitions?.map((definition, index) => <li key={`${definition.partOfSpeech}-${index}`}><span>{definition.partOfSpeech}</span><p>{definition.definition}</p>{definition.example && <blockquote>“{definition.example}”</blockquote>}</li>)}</ol>}
       <footer>Definitions from <a href="https://dictionaryapi.dev/" target="_blank" rel="noreferrer">Free Dictionary API</a></footer>
