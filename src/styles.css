@@ -935,12 +935,13 @@ main.book-reader-open{width:100%;max-width:none;margin:0;padding:0 0 calc(var(--
 @media(prefers-reduced-motion:reduce){.header-auto-hide,.category-bar,.research-subjects{transition:none}}
 .reader-folder-toolbar{position:sticky;top:64px;z-index:30;width:100%;min-width:0;flex-wrap:nowrap;gap:10px;margin:0 0 16px;padding:8px 0 10px;border-bottom:1px solid var(--line);background:var(--bg);transition:top .38s cubic-bezier(.22,.61,.36,1)}
 body.app-header-hidden .reader-folder-toolbar{top:0}
-.reader-folder-tabs{min-width:0;flex:1;display:flex;align-items:center;gap:8px;margin:0;padding:2px 1px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
+.reader-folder-tabs{width:100%;min-width:0;flex:1;display:flex;align-items:center;gap:8px;margin:0;padding:2px 1px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
 .reader-folder-tabs::-webkit-scrollbar{display:none;width:0;height:0}
 .reader-folder-tabs button{min-height:42px;flex:none;display:inline-flex;align-items:center;gap:9px;padding:8px 13px;border:1px solid var(--line);border-radius:12px;background:var(--chip);color:var(--ink);font:650 .84rem/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease}
 .reader-folder-tabs button:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 .reader-folder-tabs button.is-active{border-color:var(--accent);background:var(--accent);color:var(--accent-ink,var(--bg))}
-.reader-folder-tabs button small{min-width:22px;height:22px;display:grid;place-items:center;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--bg) 82%,transparent);color:inherit;font:700 .7rem/1 system-ui,-apple-system,"Segoe UI",sans-serif}
+.reader-folder-tabs .reader-create-folder-button{width:42px;height:42px;min-height:42px;flex:0 0 42px;justify-content:center;gap:0;padding:0;border-radius:50%;background:var(--surface);color:var(--accent)}
+.reader-folder-tabs .reader-create-folder-button:hover:not(:disabled){transform:translateY(-1px);border-color:var(--accent);background:var(--chip)}
 .reader-book-card{display:grid;grid-template-columns:minmax(0,1fr) 40px;grid-template-areas:"open delete" "folders folders";align-items:center;gap:10px 12px}
 .reader-book-card .reader-book-open{grid-area:open;width:100%;min-width:0}
 .reader-book-folder-row{grid-area:folders;min-width:0;display:flex;align-items:center;gap:8px}
@@ -962,6 +963,6 @@ body.app-header-hidden .reader-folder-toolbar{top:0}
 .reader-create-folder-button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .reader-folder-dialog .auth-field{margin-top:18px}
 @media(max-width:700px){.reader-folder-toolbar{top:62px}}
-@media(max-width:520px){.reader-folder-toolbar{gap:8px}.reader-folder-tabs{gap:7px;padding:2px 0}.reader-folder-tabs button{min-height:40px;padding:7px 11px;font-size:.79rem}.reader-create-folder-button{width:40px;height:40px;flex-basis:40px}}
+@media(max-width:520px){.reader-folder-toolbar{gap:8px}.reader-folder-tabs{gap:7px;padding:2px 0}.reader-folder-tabs button{min-height:40px;padding:7px 11px;font-size:.79rem}.reader-folder-tabs .reader-create-folder-button{width:40px;height:40px;min-height:40px;flex-basis:40px;padding:0}}
 .reader-document-full .reader-text{width:min(calc(100% - 24px),1000px);margin:16px auto 0;padding-bottom:24px}
 @media(max-width:760px){.reader-document-full .reader-text{width:calc(100% - 16px);margin:12px auto 0;padding-bottom:24px}}

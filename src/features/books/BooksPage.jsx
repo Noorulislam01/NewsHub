@@ -813,10 +813,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       {!authLoading && authUser && <>
         <div className="reader-library-title reader-folder-toolbar">
           <nav className="reader-folder-tabs" aria-label="Book folders">
-            <button type="button" className={activeFolderId === 'all' ? 'is-active' : ''} aria-pressed={activeFolderId === 'all'} onClick={() => setActiveFolderId('all')}><span>All books</span><small>{books.length}</small></button>
-            {folders.map(folder => <button type="button" key={folder.id} className={activeFolderId === folder.id ? 'is-active' : ''} aria-pressed={activeFolderId === folder.id} onClick={() => setActiveFolderId(folder.id)}><span>{folder.name}</span><small>{books.filter(book => (book.folder_ids || []).includes(folder.id)).length}</small></button>)}
+            <button type="button" className={activeFolderId === 'all' ? 'is-active' : ''} aria-pressed={activeFolderId === 'all'} onClick={() => setActiveFolderId('all')}><span>All books</span></button>
+            {folders.map(folder => <button type="button" key={folder.id} className={activeFolderId === folder.id ? 'is-active' : ''} aria-pressed={activeFolderId === folder.id} onClick={() => setActiveFolderId(folder.id)}><span>{folder.name}</span></button>)}
+            <button className="reader-library-refresh-inline reader-create-folder-button" type="button" onClick={() => { setFolderName(''); setFolderDialogBook(null); setFolderDialogOpen(true); }} aria-label="Create folder" title="Create folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10.5v6m-3-3h6"/></svg></button>
           </nav>
-          <button className="reader-library-refresh-inline reader-create-folder-button" type="button" onClick={() => { setFolderName(''); setFolderDialogBook(null); setFolderDialogOpen(true); }} aria-label="Create folder" title="Create folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10.5v6m-3-3h6"/></svg></button>
           <input ref={fileInput} type="file" accept="application/pdf,.pdf" hidden onChange={uploadBook} />
         </div>
         {loading && books.length === 0 && <div className="research-state" role="status">Loading your books…</div>}
