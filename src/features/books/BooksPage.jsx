@@ -211,6 +211,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [documentHandle, setDocumentHandle] = useState(null);
   const [readerMode, setReaderMode] = useState('pdf');
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
+  const [pageTurnDirection, setPageTurnDirection] = useState('');
   const [pageNumber, setPageNumber] = useState(1);
   const [pageInput, setPageInput] = useState('1');
   const [pageText, setPageText] = useState('');
@@ -231,6 +232,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const readerSheetContentRef = useRef(null);
   const dictionaryPopoverRef = useRef(null);
   const readerTouchStartRef = useRef(null);
+  const pageTurnTimerRef = useRef(null);
   const readerLastTapRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
   const dictionaryRequestIdRef = useRef(0);
@@ -238,6 +240,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const ignoreReaderClickUntilRef = useRef(0);
 
   useEffect(() => () => {
+    window.clearTimeout(pageTurnTimerRef.current);
     pdfRef.current?.destroy?.();
   }, []);
 
@@ -573,28 +576,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     lookupWordAtPoint(event.clientX, event.clientY);
   }
 
-  function handlePdfViewerClick(event) {
-    if (event.target.closest('.reader-pdf-text-layer')) handleReadableTextClick(event);
-    else toggleReaderChrome();
+  function handlePdfViewerClick() {
+    toggleReaderChrome();
   }
 
   function handlePdfTouchStart(event) {
     handleReaderTouchStart(event);
-    if (!event.target.closest('.reader-pdf-text-layer')) return;
-    window.clearTimeout(dictionaryLongPressTimerRef.current);
-    if (event.touches.length !== 1) return;
-    const touch = event.touches[0];
-    const point = { x: touch.clientX, y: touch.clientY };
-    dictionaryLongPressTimerRef.current = window.setTimeout(() => {
-      ignoreReaderClickUntilRef.current = Date.now() + 600;
-      lookupWordAtPoint(point.x, point.y);
-      dictionaryLongPressTimerRef.current = null;
-    }, 600);
-  }
-
-  function handlePdfContextMenu(event) {
-    if (!event.target.closest('.reader-pdf-text-layer')) return;
-    handleReadableContextMenu(event);
   }
 
   function handleReaderTouchStart(event) {
@@ -613,9 +600,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const deltaX = touch.clientX - start.x;
     const deltaY = touch.clientY - start.y;
     if (Math.abs(deltaX) < 60 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
+    const nextPage = pageNumber + (deltaX < 0 ? 1 : -1);
+    if (nextPage < 1 || nextPage > documentHandle.pdf.numPages) return;
     ignoreReaderClickUntilRef.current = Date.now() + 500;
     if (event.cancelable) event.preventDefault();
-    readPage(documentHandle.pdf, pageNumber + (deltaX < 0 ? 1 : -1));
+    window.clearTimeout(pageTurnTimerRef.current);
+    setPageTurnDirection(deltaX < 0 ? 'next' : 'previous');
+    pageTurnTimerRef.current = window.setTimeout(() => setPageTurnDirection(''), 340);
+    readPage(documentHandle.pdf, nextPage);
   }
 
   function handleReaderSurfaceKey(event) {
@@ -647,7 +639,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDF' : 'Upload PDF'} title={busy ? 'Uploading PDF' : 'Upload PDF'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
       </>}
     </> : <>
-      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}`} ref={readerDocumentRef}>
+      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${pageTurnDirection ? ` reader-page-turn-${pageTurnDirection}` : ''}`} ref={readerDocumentRef}>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
             <header className="reader-document-header">
@@ -674,13 +666,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </div>
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handlePdfViewerClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handlePdfTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handlePdfContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handlePdfViewerClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handlePdfTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} aria-label="PDF page. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
             : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem` }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
-        <div className="reader-page-edge-controls" aria-label="Page navigation">
-          <button type="button" aria-label="Previous page" title="Previous page" disabled={pageNumber <= 1} onClick={() => readPage(documentHandle.pdf, pageNumber - 1)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button>
-          <button type="button" aria-label="Next page" title="Next page" disabled={pageNumber >= documentHandle.pdf.numPages} onClick={() => readPage(documentHandle.pdf, pageNumber + 1)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5 7 7-7 7"/></svg></button>
-        </div>
         <section className="reader-action-dock" aria-label="Book actions">
           <div className="reader-action-dock-inner">
             <button className="btn reader-summary-button" type="button" onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize this page'}</button>
