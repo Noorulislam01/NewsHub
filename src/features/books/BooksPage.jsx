@@ -282,7 +282,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const dictionaryRequestIdRef = useRef(0);
   const bookHashCacheRef = useRef(new Map());
   const signedBookUrlCacheRef = useRef(new Map());
-  const restoredReaderForUserRef = useRef('');
   const ignoreReaderClickUntilRef = useRef(0);
   const skipChromeToggleForNextClickRef = useRef(false);
 
@@ -758,20 +757,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       onReaderOpenChange?.(false);
     } finally { setBusy(false); }
   }
-
-  useEffect(() => {
-    if (authLoading || !authUser?.id || loading || !books.length || restoredReaderForUserRef.current === authUser.id) return;
-    restoredReaderForUserRef.current = authUser.id;
-    const progress = readStoredReaderProgress();
-    if (progress?.userId !== authUser.id || !progress.readerOpen || !progress.bookId) return;
-    const book = books.find(item => item.id === progress.bookId);
-    if (!book) {
-      saveReaderProgress(authUser.id, progress.bookId, progress.page, progress.readerMode, false);
-      return;
-    }
-    const bookProgress = progress.booksById?.[book.id] || progress;
-    openBook(book, bookProgress.page, bookProgress.readerMode);
-  }, [authLoading, authUser?.id, books, loading]);
 
   useEffect(() => {
     if (!authUser?.id || !documentHandle?.book?.id) return;
