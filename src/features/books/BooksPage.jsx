@@ -278,6 +278,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const pdfRef = useRef(null);
   const readerDocumentRef = useRef(null);
   const readerControlsRef = useRef(null);
+  const readerQuestionInputRef = useRef(null);
   const readerPageFlipRef = useRef(null);
   const readerSheetContentRef = useRef(null);
   const dictionaryPopoverRef = useRef(null);
@@ -982,6 +983,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   async function askBook(event, mode) {
     event.preventDefault();
+    readerQuestionInputRef.current?.blur();
     if (!authUser) { onRequireLogin?.('Sign in to ask for a page summary or ask questions about your book.'); return; }
     if (mode === 'summary' && !pageText) {
       setReaderAssistantError('This page has no extractable text. It may be a scanned image PDF.');
@@ -1292,6 +1294,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       </>}
     </> : <>
       <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}`} ref={readerDocumentRef}>
+        <span className="reader-page-indicator" aria-live="polite" aria-label={`Page ${pageNumber} of ${documentHandle.pdf.numPages}`}>{pageNumber} / {documentHandle.pdf.numPages}</span>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
             <header className="reader-document-header">
@@ -1302,7 +1305,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             {readerControlsOpen && <section className="reader-controls-panel" id="readerControlsPanel" ref={readerControlsRef} role="dialog" aria-label="Reader controls">
               <nav className="reader-mode-tabs" aria-label="Reading mode">
                 <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF view</button>
-                <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Readable text</button>
+                <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Reading Mode</button>
               </nav>
               <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput); }} aria-label="Go to a page">
                 <label htmlFor="readerPageNumber">Page</label>
@@ -1316,7 +1319,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                 <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 2.4} onClick={() => setZoom(value => Math.min(2.4, Math.round((value + 0.2) * 10) / 10))}>+</button>
                 <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
               </div>
-              {readerMode === 'pdf' && <div className="reader-pdf-tone-picker" role="group" aria-label="PDF page color">
+              <div className="reader-pdf-tone-picker" role="group" aria-label="Page color">
                 <span>Page color</span>
                 <div>
                   {[
@@ -1325,19 +1328,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                     ['dark', 'Dark', '#252a33']
                   ].map(([tone, label, swatch]) => <button key={tone} type="button" className={pdfTone === tone ? 'is-active' : ''} aria-pressed={pdfTone === tone} onClick={() => setPdfTone(tone)}><i style={{ backgroundColor: swatch }} aria-hidden="true" />{label}</button>)}
                 </div>
-              </div>}
+              </div>
             </section>}
           </div>
           {readerMode === 'pdf'
             ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onRendered={handleInitialPageRendered} /></div>
-            : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem` }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
+            : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem`, ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#bfc4cc', color: '#1c2230' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <div className="reader-action-dock-inner">
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
-              <button className="reader-summary-inline" type="button" onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
-              <input value={question} onChange={event => setQuestion(event.target.value)} onFocus={() => setReaderQuestionFocused(true)} onBlur={() => setReaderQuestionFocused(false)} placeholder="Ask Gemini about anything…" aria-label="Ask Gemini a question" />
-              <button className="btn primary reader-question-submit" type="submit" aria-label={assistantBusy && answerKind === 'question' ? 'Gemini is thinking' : 'Ask Gemini'} title="Ask Gemini" disabled={assistantBusy || !question.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg></button>
+              <button className="reader-summary-inline" type="button" onMouseDown={event => event.preventDefault()} onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
+              <input ref={readerQuestionInputRef} value={question} onChange={event => setQuestion(event.target.value)} onFocus={() => setReaderQuestionFocused(true)} onBlur={() => setReaderQuestionFocused(false)} placeholder="Ask Gemini about anything…" aria-label="Ask Gemini a question" />
+              <button className={`btn primary reader-question-submit${assistantBusy && answerKind === 'question' ? ' is-loading' : ''}`} type="submit" onMouseDown={event => event.preventDefault()} aria-label={assistantBusy && answerKind === 'question' ? 'Gemini is thinking' : 'Ask Gemini'} aria-busy={assistantBusy && answerKind === 'question'} title="Ask Gemini" disabled={assistantBusy || !question.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg></button>
             </form>
           </div>
         </section>

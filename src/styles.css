@@ -833,6 +833,12 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-action-dock .reader-question-form input:focus{outline:0;box-shadow:none}
 .reader-action-dock .reader-question-form .reader-question-submit{width:40px;height:40px;min-width:40px;min-height:40px;display:grid;flex:none;place-items:center;padding:0;border:0;border-radius:50%;background:var(--accent);color:var(--accent-ink,var(--bg))}
 .reader-action-dock .reader-question-submit svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* Match the app's other ask icons (see .briefing-ask-submit): hover lift + a working bob while Gemini prepares. */
+.reader-action-dock .reader-question-submit{transition:transform .15s ease}
+.reader-action-dock .reader-question-submit:hover:not(:disabled){transform:scale(1.05)}
+.reader-action-dock .reader-question-submit:active:not(:disabled){transform:scale(.94)}
+.reader-action-dock .reader-question-submit.is-loading svg{animation:askArrowSend .9s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.reader-action-dock .reader-question-submit{transition:none}.reader-action-dock .reader-question-submit.is-loading svg{animation:none}}
 @media(max-width:520px){.reader-action-dock .reader-question-form{min-height:48px}.reader-action-dock .reader-question-form input{min-height:38px;padding-inline:12px}.reader-action-dock .reader-question-form .reader-question-submit{width:38px;height:38px;min-width:38px;min-height:38px}}
 .reader-sheet-content{white-space:normal}
 .reader-sheet-content{scrollbar-width:none;-ms-overflow-style:none}
@@ -871,9 +877,8 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-sticky-toolbar,.reader-action-dock{transition:transform .22s ease,opacity .22s ease}
 .reader-open-layout.reader-chrome-hidden{--reader-toolbar-height:0px}
 .reader-open-layout.reader-chrome-hidden .reader-sticky-toolbar{position:fixed;top:0;right:0;left:0;transform:translateY(-110%);opacity:0;pointer-events:none}
-.reader-open-layout.reader-chrome-hidden .reader-page-indicator{opacity:0;pointer-events:none}
 .reader-open-layout.reader-chrome-hidden .reader-pdf-stage{height:calc(100dvh - var(--reader-dock-height))}
-.reader-open-layout.reader-chrome-hidden .reader-document-full .reader-text{min-height:calc(100dvh - var(--reader-dock-height) - 60px - env(safe-area-inset-bottom,0px));margin:12px auto 28px}
+.reader-open-layout.reader-chrome-hidden .reader-document-full .reader-text{min-height:0;margin:0 auto}
 .reader-pdf-stage{scrollbar-width:none;-ms-overflow-style:none}
 .reader-pdf-stage::-webkit-scrollbar{display:none;width:0;height:0}
 .reader-pdf-page-frame{position:relative;display:block;flex:none;max-width:none;margin:0 auto}
@@ -1126,9 +1131,9 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-sticky-toolbar{flex:none}
 .reader-pdf-viewer{min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}
 .reader-pdf-stage{height:var(--reader-stage-height,calc(var(--reader-viewport-height,100dvh) - var(--reader-toolbar-height) - var(--reader-dock-height)));min-height:0;flex:0 0 auto}
-.reader-document-full .reader-text{width:100%;height:0;min-height:0;max-height:none;flex:1;overflow:auto;overscroll-behavior:contain;margin:0;padding:clamp(16px,4vw,48px);scrollbar-width:none;-ms-overflow-style:none}
+.reader-document-full .reader-text{width:100%;max-width:920px;height:0;min-height:0;max-height:none;flex:1;overflow:auto;overscroll-behavior:contain;margin:0 auto;padding:42px clamp(16px,4vw,48px) calc(var(--reader-dock-height,62px) + clamp(16px,4vw,48px));scrollbar-width:none;-ms-overflow-style:none}
 .reader-document-full .reader-text::-webkit-scrollbar{display:none;width:0;height:0}
-@media(max-width:760px){.reader-document-full .reader-text{width:100%;height:0;min-height:0;flex:1;margin:0;padding:18px 16px;overflow:auto}.reader-open-layout.reader-keyboard-open .reader-document-full .reader-text{height:0;min-height:0;margin:0;padding:12px 16px}}
+@media(max-width:760px){.reader-document-full .reader-text{width:100%;height:0;min-height:0;flex:1;margin:0;padding:38px 16px calc(var(--reader-dock-height,57px) + 18px);overflow:auto}.reader-open-layout.reader-keyboard-open .reader-document-full .reader-text{height:0;min-height:0;margin:0;padding:38px 16px calc(var(--reader-dock-height,57px) + 12px)}}
 .reader-sticky-toolbar{position:sticky}
 .reader-document-header{grid-template-columns:auto minmax(0,1fr) auto}
 .reader-controls-toggle{width:40px;height:40px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--chip);color:var(--ink);cursor:pointer}
