@@ -277,7 +277,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const dictionaryRequestIdRef = useRef(0);
   const bookHashCacheRef = useRef(new Map());
   const signedBookUrlCacheRef = useRef(new Map());
-  const dictionaryAutoScrollUntilRef = useRef(0);
   const restoredReaderForUserRef = useRef('');
   const ignoreReaderClickUntilRef = useRef(0);
 
@@ -373,7 +372,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       }
       if (event.type === 'scroll' && dictionaryPointerSelectionRef.current !== null && dictionaryPointerSelectionChangedRef.current) return;
       if (event.type === 'scroll' && dictionaryPopoverRef.current?.contains(event.target)) return;
-      if (event.type === 'scroll' && Date.now() < dictionaryAutoScrollUntilRef.current) return;
       if (event.type === 'scroll' || event.type === 'resize') closeReaderDictionary();
     };
     document.addEventListener('pointerdown', dismiss);
@@ -440,6 +438,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const keyboardReaderMode = readerQuestionFocused && window.matchMedia('(max-width: 760px)').matches;
       layout.style.setProperty('--reader-toolbar-height', `${readerChromeVisible && !keyboardReaderMode ? toolbar.getBoundingClientRect().height : 0}px`);
       layout.style.setProperty('--reader-dock-height', `${dock.getBoundingClientRect().height}px`);
+      const viewer = layout.querySelector('.reader-pdf-viewer');
+      if (viewer) {
+        const visibleStageHeight = Math.max(0, dock.getBoundingClientRect().top - viewer.getBoundingClientRect().top);
+        layout.style.setProperty('--reader-stage-height', `${visibleStageHeight}px`);
+      } else {
+        layout.style.removeProperty('--reader-stage-height');
+      }
       const viewport = window.visualViewport;
       const viewportHeight = viewport?.height ?? window.innerHeight;
       layout.style.setProperty('--reader-viewport-height', `${viewportHeight}px`);
@@ -457,10 +462,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       window.visualViewport?.removeEventListener('resize', updateReaderInsets);
       layout.style.removeProperty('--reader-toolbar-height');
       layout.style.removeProperty('--reader-dock-height');
+      layout.style.removeProperty('--reader-stage-height');
       layout.style.removeProperty('--reader-viewport-height');
       layout.style.removeProperty('--reader-keyboard-inset');
     };
-  }, [documentHandle, readerChromeVisible, readerQuestionFocused]);
+  }, [documentHandle, readerChromeVisible, readerQuestionFocused, readerMode]);
 
   const loadBooks = useCallback(async () => {
     if (!supabase || !authUser) { setBooks([]); setFolders([]); return; }
@@ -997,21 +1003,22 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const mobilePdfLookup = readerMode === 'pdf' && window.matchMedia('(max-width: 760px)').matches;
     const width = Math.min(340, window.innerWidth - 24);
     const left = mobilePdfLookup ? 12 : Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-    const gap = 10;
+    const gap = mobilePdfLookup ? 28 : 10;
     const edge = 12;
     const desiredHeight = Math.min(300, window.innerHeight * 0.42);
     let maxHeight;
     let top;
     if (mobilePdfLookup) {
       const dockTop = readerDocumentRef.current?.querySelector('.reader-action-dock')?.getBoundingClientRect().top ?? window.innerHeight;
-      maxHeight = Math.min(desiredHeight, Math.max(0, dockTop - edge - gap));
-      top = Math.max(edge, dockTop - maxHeight - gap);
-      const safeSelectionBottom = top - gap;
-      if (rect.bottom > safeSelectionBottom) {
-        const stage = readerDocumentRef.current?.querySelector('.reader-pdf-stage');
-        dictionaryAutoScrollUntilRef.current = Date.now() + 300;
-        stage?.scrollBy({ top: rect.bottom - safeSelectionBottom, behavior: 'auto' });
-      }
+      const toolbarBottom = readerDocumentRef.current?.querySelector('.reader-sticky-toolbar')?.getBoundingClientRect().bottom ?? 0;
+      const safeTop = Math.max(edge, toolbarBottom + edge);
+      const safeBottom = Math.max(safeTop, dockTop - edge);
+      const spaceAbove = Math.max(0, rect.top - safeTop - gap);
+      const spaceBelow = Math.max(0, safeBottom - rect.bottom - gap);
+      const placeBelow = spaceBelow >= desiredHeight || spaceBelow >= spaceAbove;
+      const availableSpace = placeBelow ? spaceBelow : spaceAbove;
+      maxHeight = Math.min(desiredHeight, availableSpace);
+      top = placeBelow ? rect.bottom + gap : rect.top - gap - maxHeight;
     } else {
       const spaceAbove = Math.max(0, rect.top - edge - gap);
       const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - edge - gap);
