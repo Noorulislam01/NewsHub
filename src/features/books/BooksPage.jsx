@@ -184,26 +184,33 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
         const frame = pageFrameRef.current;
         const canvas = canvasRef.current;
         const textLayerContainer = textLayerRef.current;
-        frame.style.width = `${viewport.width}px`;
-        frame.style.height = `${viewport.height}px`;
         textLayerContainer.style.setProperty('--total-scale-factor', String(scale));
         textLayerContainer.style.setProperty('--scale-round-x', '1px');
         textLayerContainer.style.setProperty('--scale-round-y', '1px');
         textLayerContainer.replaceChildren();
-        const context = canvas.getContext('2d', { alpha: false });
+        const renderCanvas = document.createElement('canvas');
         const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 3);
         const maxCanvasPixels = 24_000_000;
         const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height))));
-        canvas.width = Math.floor(viewport.width * pixelRatio);
-        canvas.height = Math.floor(viewport.height * pixelRatio);
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-        renderTask = page.render({ canvasContext: context, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
+        renderCanvas.width = Math.floor(viewport.width * pixelRatio);
+        renderCanvas.height = Math.floor(viewport.height * pixelRatio);
+        const renderContext = renderCanvas.getContext('2d', { alpha: false });
+        renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
         const textContent = await page.getTextContent();
         if (cancelled) return;
         textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container: textLayerContainer, viewport });
         await Promise.all([renderTask.promise, textLayer.render()]);
-        if (!cancelled) onRendered?.();
+        if (!cancelled && canvasRef.current && pageFrameRef.current) {
+          const visibleCanvas = canvasRef.current;
+          frame.style.width = `${viewport.width}px`;
+          frame.style.height = `${viewport.height}px`;
+          visibleCanvas.width = renderCanvas.width;
+          visibleCanvas.height = renderCanvas.height;
+          visibleCanvas.style.width = `${viewport.width}px`;
+          visibleCanvas.style.height = `${viewport.height}px`;
+          visibleCanvas.getContext('2d', { alpha: false })?.drawImage(renderCanvas, 0, 0);
+          onRendered?.();
+        }
       } catch (error) {
         if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
           console.error('Could not render PDF page:', error?.name || 'Unknown error');
@@ -463,18 +470,26 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const dock = layout?.querySelector('.reader-action-dock');
     if (!layout || !toolbar || !dock) return undefined;
     const updateReaderInsets = () => {
-      const keyboardReaderMode = readerQuestionFocused && window.matchMedia('(max-width: 760px)').matches;
+      const mobileReader = window.matchMedia('(max-width: 760px)').matches;
+      const keyboardReaderMode = readerQuestionFocused && mobileReader;
       layout.style.setProperty('--reader-toolbar-height', `${readerChromeVisible && !keyboardReaderMode ? toolbar.getBoundingClientRect().height : 0}px`);
       layout.style.setProperty('--reader-dock-height', `${dock.getBoundingClientRect().height}px`);
       const viewer = layout.querySelector('.reader-pdf-viewer');
       if (viewer) {
-        const visibleStageHeight = Math.max(0, dock.getBoundingClientRect().top - viewer.getBoundingClientRect().top);
+        const toolbarHeight = readerChromeVisible && !keyboardReaderMode ? toolbar.getBoundingClientRect().height : 0;
+        const dockHeight = dock.getBoundingClientRect().height;
+        const visibleStageHeight = mobileReader
+          ? Math.max(0, window.innerHeight - toolbarHeight - dockHeight)
+          : Math.max(0, dock.getBoundingClientRect().top - viewer.getBoundingClientRect().top);
         layout.style.setProperty('--reader-stage-height', `${visibleStageHeight}px`);
       } else {
         layout.style.removeProperty('--reader-stage-height');
       }
       const viewport = window.visualViewport;
-      const viewportHeight = viewport?.height ?? window.innerHeight;
+      // The visual viewport also shrinks during native pinch zoom. Only use it
+      // for keyboard avoidance; otherwise keep the reader anchored to the
+      // layout viewport so zooming the page cannot collapse its PDF stage.
+      const viewportHeight = keyboardReaderMode ? (viewport?.height ?? window.innerHeight) : window.innerHeight;
       layout.style.setProperty('--reader-viewport-height', `${viewportHeight}px`);
       layout.style.setProperty('--reader-keyboard-inset', `${keyboardReaderMode ? Math.max(0, window.innerHeight - viewportHeight) : 0}px`);
     };
