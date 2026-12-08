@@ -224,6 +224,62 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
   return <div className="reader-pdf-stage" ref={stageRef} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
 }
 
+const BOOK_COVER_CACHE = new Map();
+
+function BookCoverThumbnail({ book, resolveUrl }) {
+  const [cover, setCover] = useState(() => BOOK_COVER_CACHE.get(book.id) || '');
+  const [shouldLoad, setShouldLoad] = useState(() => BOOK_COVER_CACHE.has(book.id));
+  const holderRef = useRef(null);
+  const resolveUrlRef = useRef(resolveUrl);
+  resolveUrlRef.current = resolveUrl;
+
+  useEffect(() => {
+    if (shouldLoad || cover) return undefined;
+    const holder = holderRef.current;
+    if (!holder || typeof IntersectionObserver !== 'function') { setShouldLoad(true); return undefined; }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setShouldLoad(true); observer.disconnect(); }
+    }, { rootMargin: '300px' });
+    observer.observe(holder);
+    return () => observer.disconnect();
+  }, [shouldLoad, cover]);
+
+  useEffect(() => {
+    if (!shouldLoad || cover) return undefined;
+    let cancelled = false;
+    let pdf;
+    (async () => {
+      try {
+        const url = await resolveUrlRef.current(book);
+        pdf = await pdfjs.getDocument({ url, disableStream: true, disableAutoFetch: true }).promise;
+        const page = await pdf.getPage(1);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+        const scale = Math.min(2.5, (260 * displayPixelRatio) / Math.max(baseViewport.width, baseViewport.height));
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        const context = canvas.getContext('2d', { alpha: false });
+        await page.render({ canvasContext: context, viewport }).promise;
+        if (cancelled) return;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        BOOK_COVER_CACHE.set(book.id, dataUrl);
+        setCover(dataUrl);
+      } catch {
+        // Keep the default book icon if the cover can't be rendered.
+      } finally {
+        pdf?.destroy?.();
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [shouldLoad, cover, book]);
+
+  return <span className="reader-book-art" aria-hidden="true" ref={holderRef}>
+    {cover ? <img className="reader-book-thumb" src={cover} alt="" decoding="async" /> : <svg viewBox="0 0 120 132"><path className="reader-book-pages" d="M23 14h76a9 9 0 0 1 9 9v91H33a10 10 0 0 1-10-10z"/><path className="reader-book-face" d="M12 14h76a9 9 0 0 1 9 9v91H22a10 10 0 0 1-10-10z"/><path className="reader-book-spine" d="M27 16v96"/><path className="reader-book-detail" d="M42 43h34"/></svg>}
+  </span>;
+}
+
 export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange }) {
   const [books, setBooks] = useState([]);
   const [folders, setFolders] = useState([]);
@@ -1327,7 +1383,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         {!loading && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF to add it to this folder.</p></div>}
         <div className="reader-book-grid">{visibleBooks.map(book => <article className={`reader-book-card${bookMenuOpenId === book.id ? ' is-menu-open' : ''}`} key={book.id}>
           <button type="button" className="reader-book-open" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy} aria-label={`Open ${book.title}`}>
-            <span className="reader-book-art" aria-hidden="true"><svg viewBox="0 0 120 132"><path className="reader-book-pages" d="M23 14h76a9 9 0 0 1 9 9v91H33a10 10 0 0 1-10-10z"/><path className="reader-book-face" d="M12 14h76a9 9 0 0 1 9 9v91H22a10 10 0 0 1-10-10z"/><path className="reader-book-spine" d="M27 16v96"/><path className="reader-book-detail" d="M42 43h34"/></svg></span>
+            <BookCoverThumbnail book={book} resolveUrl={getSignedBookUrl} />
           </button>
           <div className="reader-book-info-row">
           <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span></button>
