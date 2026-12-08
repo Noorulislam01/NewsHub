@@ -19,6 +19,9 @@
     },
     "api/reader-assistant.mjs": {
       "maxDuration": 45
+    },
+    "api/reader-clean.mjs": {
+      "maxDuration": 45
     }
   }
 }

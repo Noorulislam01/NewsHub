@@ -8,6 +8,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_PAGE_TEXT = 14000;
+// Below this many non-space characters a page is treated as image-only and OCR runs.
+const OCR_MIN_TEXT_CHARS = 16;
 export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 const dictionaryCache = new Map();
 
@@ -146,6 +148,206 @@ async function sha256Pdf(blob) {
   if (!globalThis.crypto?.subtle) throw new Error('Secure duplicate checking is unavailable in this browser. Use HTTPS or a current browser, then retry.');
   const digest = await globalThis.crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// A single OCR worker is created lazily on first use and reused across pages so the
+// language data (downloaded once, then cached by the browser) is not fetched again.
+let ocrWorkerPromise = null;
+
+function getOcrWorker() {
+  if (!ocrWorkerPromise) {
+    ocrWorkerPromise = import('tesseract.js')
+      .then(({ createWorker }) => createWorker('eng'))
+      .catch(error => { ocrWorkerPromise = null; throw error; });
+  }
+  return ocrWorkerPromise;
+}
+
+// OCR output is noisy: it sprinkles spaces around punctuation, breaks words across
+// line wraps with hyphens, mixes in stray control characters, and splits paragraphs
+// with irregular blank lines. This normalizes that into clean, readable prose.
+function cleanOcrText(raw) {
+  let text = String(raw || '').normalize('NFKC');
+  text = text.replace(/\r\n?/g, '\n');
+  // Strip control and soft-hyphen characters Tesseract sometimes emits.
+  text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD]/g, '');
+  // Re-join words hyphenated across a line break ("inter-\nuption" → "interuption").
+  text = text.replace(/(\p{Ll})[-\u2010\u2011]\s*\n\s*(\p{Ll})/gu, '$1$2');
+  // Drop spaces inserted before punctuation and after opening brackets.
+  text = text.replace(/[^\S\n]+([,.;:!?%)\]])/g, '$1');
+  text = text.replace(/([([{])\s+/g, '$1');
+  text = text.replace(/[^\S\n]+/g, ' ');
+  text = text.replace(/[^\S\n]*\n[^\S\n]*/g, '\n');
+  text = text.replace(/\n{3,}/g, '\n\n');
+  // Turn single line wraps into spaces so wrapped prose reads continuously,
+  // keeping blank lines (paragraph breaks) intact.
+  text = text.replace(/([^\n])\n(?=[^\n])/g, '$1 ');
+  return text.trim();
+}
+
+// Renders an image-only PDF page to a canvas (at a stable OCR-friendly resolution)
+// and reads its text with Tesseract. `isCurrent` lets callers abort early when the
+// reader has already moved to a different page.
+async function ocrPdfPage(pdf, pageNumber, isCurrent) {
+  const page = await pdf.getPage(pageNumber);
+  if (isCurrent && !isCurrent()) return '';
+  const baseViewport = page.getViewport({ scale: 1 });
+  const scale = Math.min(3, Math.max(1.5, 1600 / Math.max(1, baseViewport.width)));
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const context = canvas.getContext('2d', { alpha: false });
+  // OCR expects dark text on a light background, so render onto white regardless of the reader tone.
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: context, viewport }).promise;
+  if (isCurrent && !isCurrent()) return '';
+  const worker = await getOcrWorker();
+  if (isCurrent && !isCurrent()) return '';
+  const { data } = await worker.recognize(canvas);
+  return cleanOcrText(data?.text || '');
+}
+
+// OCR text is fed through Gemini once so its stray commas/words and spacing get
+// repaired into proper prose. Results are cached per raw text so revisiting a page
+// during a session does not spend another request.
+const readerCleanCache = new Map();
+
+async function cleanUpPageText(text) {
+  const raw = text.slice(0, MAX_PAGE_TEXT);
+  const cached = readerCleanCache.get(raw);
+  if (cached !== undefined) return cached;
+  const { data: { session } } = await supabase.auth.getSession();
+  const response = await fetch('/api/reader-clean', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
+    body: JSON.stringify({ text: raw })
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || 'Could not clean up the extracted text.');
+  const cleaned = String(payload.text || '').trim();
+  if (cleaned) {
+    if (readerCleanCache.size >= 40) readerCleanCache.delete(readerCleanCache.keys().next().value);
+    readerCleanCache.set(raw, cleaned);
+  }
+  return cleaned;
+}
+
+// Extracted (and AI-cleaned) page text is cached per book and page for the session,
+// so flipping back to a page shows it instantly instead of OCR'ing and cleaning again.
+const readerPageCache = new Map();
+// In-flight extractions, so a prefetch and a real page view don't process the same page twice.
+const readerPageInflight = new Map();
+let readerPrefetchTimer = 0;
+
+const readerPageKey = (bookId, pageNumber) => (bookId ? `${bookId}:${pageNumber}` : '');
+
+// Runs the full pipeline for one page: text layer → OCR fallback → AI cleanup.
+async function processPdfPage(pdf, pageNumber, { isCurrent = () => true, onStatus = () => {} } = {}) {
+  const pdfPage = await pdf.getPage(pageNumber);
+  if (!isCurrent()) return null;
+  const content = await pdfPage.getTextContent();
+  let text = formatExtractedPage(content);
+  let usedOcr = false;
+  let ocrFailed = false;
+  // Image-only pages carry no usable text layer, so fall back to OCR.
+  if (text.replace(/\s+/g, '').length < OCR_MIN_TEXT_CHARS) {
+    onStatus('running');
+    try {
+      text = await ocrPdfPage(pdf, pageNumber, isCurrent);
+      usedOcr = true;
+    } catch (error) {
+      ocrFailed = true;
+      console.warn('Could not run OCR on this page:', error?.message || error);
+    }
+  }
+  if (!isCurrent()) return null;
+  // OCR output is messy, so Gemini is asked to repair its wording and punctuation.
+  if (usedOcr && text.trim()) {
+    onStatus('cleaning');
+    try {
+      const cleaned = await cleanUpPageText(text);
+      if (cleaned) text = cleaned;
+    } catch (error) {
+      console.warn('Could not clean up the extracted text:', error?.message || error);
+    }
+  }
+  if (!isCurrent()) return null;
+  const finalText = text ? text.slice(0, MAX_PAGE_TEXT).trim() : '';
+  return { text: finalText, failed: ocrFailed && !finalText };
+}
+
+function getProcessedPage(pdf, bookId, pageNumber, options) {
+  const key = readerPageKey(bookId, pageNumber);
+  if (key && readerPageCache.has(key)) return Promise.resolve(readerPageCache.get(key));
+  if (key && readerPageInflight.has(key)) return readerPageInflight.get(key);
+  const promise = processPdfPage(pdf, pageNumber, options)
+    .then(result => {
+      if (key && result) {
+        if (readerPageCache.size >= 200) readerPageCache.clear();
+        readerPageCache.set(key, result);
+      }
+      return result;
+    })
+    .finally(() => { if (key) readerPageInflight.delete(key); });
+  if (key) readerPageInflight.set(key, promise);
+  return promise;
+}
+
+// Warms up the next page in the background after the reader settles, so the following
+// flip already has its text ready. Debounced so fast scrolling doesn't queue up work.
+function schedulePrefetch(pdf, bookId, pageNumber) {
+  window.clearTimeout(readerPrefetchTimer);
+  readerPrefetchTimer = window.setTimeout(() => {
+    const nextPage = pageNumber + 1;
+    if (!pdf || nextPage < 1 || nextPage > pdf.numPages) return;
+    const key = readerPageKey(bookId, nextPage);
+    if (key && (readerPageCache.has(key) || readerPageInflight.has(key))) return;
+    getProcessedPage(pdf, bookId, nextPage, { isCurrent: () => true }).catch(() => {});
+  }, 450);
+}
+
+// The AI cleanup tags each block with a line prefix (# heading, ## subheading,
+// > page number / running head). This splits the page into typed blocks so the
+// reader can style headings, subheadings, page numbers and paragraphs differently.
+function parseReaderBlocks(text) {
+  const blocks = [];
+  let paragraph = [];
+  const flush = () => { const value = paragraph.join(' ').trim(); if (value) blocks.push({ type: 'p', text: value }); paragraph = []; };
+  for (const rawLine of String(text || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) { flush(); continue; }
+    if (line[0] === '#') {
+      flush();
+      blocks.push({ type: line[1] === '#' ? 'h2' : 'h1', text: line.replace(/^#+\s*/, '').trim() });
+      continue;
+    }
+    if (line[0] === '>') {
+      flush();
+      blocks.push({ type: 'page', text: line.replace(/^>\s*/, '').trim() });
+      continue;
+    }
+    paragraph.push(line);
+  }
+  flush();
+  return blocks;
+}
+
+// Strips the layout prefixes when the text is sent to the AI assistant or summarizer.
+function toPlainPageText(text) {
+  return String(text || '').split('\n').map(line => line.replace(/^#+\s*/, '').replace(/^>\s*/, '')).join('\n').trim();
+}
+
+function ReaderTextBlocks({ text }) {
+  const blocks = parseReaderBlocks(text);
+  if (!blocks.length) return null;
+  return blocks.map((block, index) => {
+    if (block.type === 'h1') return <h1 key={index} className="reader-block-heading">{block.text}</h1>;
+    if (block.type === 'h2') return <h2 key={index} className="reader-block-subheading">{block.text}</h2>;
+    if (block.type === 'page') return <div key={index} className="reader-block-pagenumber">{block.text}</div>;
+    return <p key={index} className="reader-block-paragraph">{block.text}</p>;
+  });
 }
 
 function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
@@ -456,6 +658,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const scrubTextTimerRef = useRef(0);
   const scrubLiveRef = useRef(1);
   const [pageText, setPageText] = useState('');
+  const [ocrStatus, setOcrStatus] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('');
@@ -475,6 +678,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
+  const ocrRequestIdRef = useRef(0);
+  const activeBookIdRef = useRef('');
   const readerDocumentRef = useRef(null);
   const readerControlsRef = useRef(null);
   const readerQuestionInputRef = useRef(null);
@@ -951,14 +1156,35 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode, pdfTone);
     setPageNumber(targetPage);
     setScrubPage(targetPage);
+    const requestId = ++ocrRequestIdRef.current;
+    const bookId = activeBookIdRef.current;
+    const key = readerPageKey(bookId, targetPage);
+    const cached = key ? readerPageCache.get(key) : null;
+    if (cached) {
+      setError('');
+      setOcrStatus(cached.failed ? 'failed' : '');
+      setPageText(cached.text);
+      schedulePrefetch(pdf, bookId, targetPage);
+      return;
+    }
     setPageText('');
     setError('');
+    // Show a loading state while the page is being extracted/OCR'd/cleaned, so the
+    // reader never flashes the "no selectable text" message before the text arrives.
+    setOcrStatus('loading');
+    const isCurrent = () => ocrRequestIdRef.current === requestId;
     try {
-      const pdfPage = await pdf.getPage(targetPage);
-      const content = await pdfPage.getTextContent();
-      const text = formatExtractedPage(content);
-      setPageText(text.slice(0, MAX_PAGE_TEXT));
-    } catch (readError) { setError(friendlyError(readError)); }
+      const result = await getProcessedPage(pdf, bookId, targetPage, {
+        isCurrent,
+        onStatus: status => { if (isCurrent()) setOcrStatus(status); }
+      });
+      if (!isCurrent() || !result) return;
+      setOcrStatus(result.failed ? 'failed' : '');
+      setPageText(result.text);
+      schedulePrefetch(pdf, bookId, targetPage);
+    } catch (readError) {
+      if (isCurrent()) setError(friendlyError(readError));
+    }
   }, [animatePageFlip, readerMode, pdfTone]);
 
   // Live scrub feedback: update the page number + PDF canvas immediately so the
@@ -1006,6 +1232,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       pdfRef.current = null;
       const pdf = await pdfjs.getDocument({ url: signedUrl, rangeChunkSize: 256 * 1024, disableStream: true, disableAutoFetch: true }).promise;
       pdfRef.current = pdf;
+      activeBookIdRef.current = book.id;
       setDocumentHandle({ pdf, book });
       setSelectedId(book.id);
       setReaderMode(startMode === 'text' ? 'text' : 'pdf');
@@ -1139,6 +1366,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setBooks(current => current.filter(item => item.id !== book.id));
     if (selectedId === book.id) {
       setSelectedId(''); setDocumentHandle(null); setPageText(''); setReaderConversation([]);
+      window.clearTimeout(readerPrefetchTimer);
+      ocrRequestIdRef.current += 1;
+      activeBookIdRef.current = '';
       pdfRef.current?.destroy?.();
       pdfRef.current = null;
       onReaderOpenChange?.(false);
@@ -1182,6 +1412,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderConversation([]);
     setAssistantSheetOpen(false);
     setReaderAssistantError('');
+    window.clearTimeout(readerPrefetchTimer);
+    ocrRequestIdRef.current += 1;
+    activeBookIdRef.current = '';
     pdfRef.current?.destroy?.();
     pdfRef.current = null;
     onReaderOpenChange?.(false);
@@ -1230,7 +1463,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     readerQuestionInputRef.current?.blur();
     if (!authUser) { onRequireLogin?.('Sign in to ask for a page summary or ask questions about your book.'); return; }
     if (mode === 'summary' && !pageText) {
-      setReaderAssistantError('This page has no extractable text. It may be a scanned image PDF.');
+      setReaderAssistantError('OCR found no readable text on this page. It may be blank or a low-quality scan.');
       setAnswerKind('summary');
       setAssistantSheetOpen(true);
       return;
@@ -1240,7 +1473,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setAssistantSheetOpen(true);
     setAnswerKind(mode);
     if (mode === 'summary') {
-      setReaderConversation(current => [...current, { role: 'assistant', kind: 'summary', text: localPageSummary(pageText), page: pageNumber }]);
+      setReaderConversation(current => [...current, { role: 'assistant', kind: 'summary', text: localPageSummary(toPlainPageText(pageText)), page: pageNumber }]);
       return;
     }
     const currentQuestion = question.trim();
@@ -1253,7 +1486,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const response = await fetch('/api/reader-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-        body: JSON.stringify({ title: documentHandle?.book.title, page: pageNumber, pageText, question: currentQuestion, history })
+        body: JSON.stringify({ title: documentHandle?.book.title, page: pageNumber, pageText: toPlainPageText(pageText), question: currentQuestion, history })
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || 'Could not prepare an answer.');
@@ -1580,7 +1813,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>
           {readerMode === 'pdf'
             ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onRendered={handleInitialPageRendered} />)}</div>
-            : <div className="reader-text" role="region" tabIndex={0} style={{ '--reader-zoom': String(zoom - 0.1), ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : pdfTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
+            : <div className="reader-text" role="region" tabIndex={0} style={{ '--reader-zoom': String(zoom - 0.1), ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : pdfTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks text={pageText} /> : 'No selectable text was found on this page.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <input className="reader-page-scrubber" type="range" min="1" max={documentHandle.pdf.numPages} step="1" value={scrubPage} onChange={event => scrubToPage(event.target.value)} onPointerUp={() => { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); }} onKeyUp={event => { if (event.key.startsWith('Arrow') || event.key.startsWith('Page') || event.key === 'Home' || event.key === 'End') { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); } }} aria-label="Page slider" aria-valuetext={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} title={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} />

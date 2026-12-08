@@ -6,6 +6,7 @@ import research from './api/research.mjs';
 import books from './api/books.mjs';
 import summarize from './api/summarize.mjs';
 import readerAssistant from './api/reader-assistant.mjs';
+import readerClean from './api/reader-clean.mjs';
 
 function localApiPlugin() {
   return {
@@ -31,6 +32,8 @@ function localApiPlugin() {
               ? books
             : url.pathname === '/api/reader-assistant'
               ? readerAssistant
+            : url.pathname === '/api/reader-clean'
+              ? readerClean
             : null;
         if (!route) return next();
 
