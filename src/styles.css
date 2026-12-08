@@ -1205,3 +1205,5 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 @keyframes reader-more-close-pulse{0%,100%{transform:scale(1);filter:none}34%{transform:scale(1.1);filter:drop-shadow(0 0 5px color-mix(in srgb,var(--accent) 60%,transparent))}68%{transform:scale(.97);filter:drop-shadow(0 0 2px color-mix(in srgb,var(--accent) 35%,transparent))}}
 @media(prefers-reduced-motion:reduce){.reader-more-toggle,.reader-more-toggle svg{transition:none}.reader-more-toggle[data-menu-used="true"]{animation:none}}
 .reader-controls-toggle:hover{border-color:var(--line);background:var(--chip);color:var(--ink)}
+.reader-document-full .reader-text{font-size:calc(1.08rem * var(--reader-zoom,1))}
+@media(max-width:760px){.reader-document-full .reader-text{font-size:calc(1.2rem * var(--reader-zoom,1))}}
