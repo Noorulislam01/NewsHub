@@ -230,7 +230,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderManagementOpen, setFolderManagementOpen] = useState(false);
   const [folderEditingId, setFolderEditingId] = useState('');
   const [folderActionsOpen, setFolderActionsOpen] = useState(false);
+  const [folderMenuInteracted, setFolderMenuInteracted] = useState(false);
   const [bookMenuOpenId, setBookMenuOpenId] = useState('');
+  const [bookMenuInteractedId, setBookMenuInteractedId] = useState('');
   const [folderEditingName, setFolderEditingName] = useState('');
   const [folderUpdating, setFolderUpdating] = useState(false);
   const [folderPendingRemoval, setFolderPendingRemoval] = useState(null);
@@ -1232,7 +1234,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               </div>
             </div>
             {activeFolder && <div className="reader-folder-actions-wrap">
-              <button className="reader-folder-more" type="button" aria-label={`Folder options for ${activeFolder.name}`} aria-expanded={folderActionsOpen} onClick={() => setFolderActionsOpen(value => !value)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+              <button className="reader-folder-more reader-more-toggle" type="button" aria-label={`Folder options for ${activeFolder.name}`} aria-expanded={folderActionsOpen} data-menu-used={folderMenuInteracted} onClick={() => { setFolderMenuInteracted(true); setFolderActionsOpen(value => !value); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
               {folderActionsOpen && <><button className="reader-folder-menu-dismiss" type="button" aria-label="Close folder options" onClick={() => setFolderActionsOpen(false)}></button><div className="reader-folder-menu" role="menu">
                 <button type="button" role="menuitem" onClick={() => { setFolderEditingId(activeFolder.id); setFolderEditingName(activeFolder.name); setFolderActionsOpen(false); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg>Rename folder</button>
                 <button type="button" role="menuitem" className="is-danger" onClick={() => { setFolderPendingRemoval(activeFolder); setFolderActionsOpen(false); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete folder</button>
@@ -1252,7 +1254,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           <div className="reader-book-info-row">
           <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span></button>
           <div className="reader-book-actions-wrap">
-            <button className="reader-book-more" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} onClick={() => setBookMenuOpenId(current => current === book.id ? '' : book.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+            <button className="reader-book-more reader-more-toggle" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} data-menu-used={bookMenuInteractedId === book.id} onClick={() => { setBookMenuInteractedId(book.id); setBookMenuOpenId(current => current === book.id ? '' : book.id); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
               <button type="button" role="menuitem" onClick={() => { openBookFolders(book); setBookMenuOpenId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Organize in folders</button>
               <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(book); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete book</button>
@@ -1270,7 +1272,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <header className="reader-document-header">
               <button className="reader-back-button" type="button" onClick={closeBookReader} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
-              <button className="reader-controls-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
+              <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
             </header>
             {readerControlsOpen && <section className="reader-controls-panel" id="readerControlsPanel" ref={readerControlsRef} role="dialog" aria-label="Reader controls">
               <nav className="reader-mode-tabs" aria-label="Reading mode">
