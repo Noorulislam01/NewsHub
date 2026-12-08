@@ -189,11 +189,11 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
         textLayerContainer.style.setProperty('--scale-round-y', '1px');
         textLayerContainer.replaceChildren();
         const renderCanvas = document.createElement('canvas');
-        const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 3);
+        const displayPixelRatio = Math.min(Math.max(window.devicePixelRatio || 1, 2), 4);
         const maxCanvasPixels = 24_000_000;
         const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height))));
-        renderCanvas.width = Math.floor(viewport.width * pixelRatio);
-        renderCanvas.height = Math.floor(viewport.height * pixelRatio);
+        renderCanvas.width = Math.ceil(viewport.width * pixelRatio - 1e-3);
+        renderCanvas.height = Math.ceil(viewport.height * pixelRatio - 1e-3);
         const renderContext = renderCanvas.getContext('2d', { alpha: false });
         renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
         const textContent = await page.getTextContent();
@@ -202,12 +202,14 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
         await Promise.all([renderTask.promise, textLayer.render()]);
         if (!cancelled && canvasRef.current && pageFrameRef.current) {
           const visibleCanvas = canvasRef.current;
-          frame.style.width = `${viewport.width}px`;
-          frame.style.height = `${viewport.height}px`;
+          const cssWidth = renderCanvas.width / pixelRatio;
+          const cssHeight = renderCanvas.height / pixelRatio;
+          frame.style.width = `${cssWidth}px`;
+          frame.style.height = `${cssHeight}px`;
           visibleCanvas.width = renderCanvas.width;
           visibleCanvas.height = renderCanvas.height;
-          visibleCanvas.style.width = `${viewport.width}px`;
-          visibleCanvas.style.height = `${viewport.height}px`;
+          visibleCanvas.style.width = `${cssWidth}px`;
+          visibleCanvas.style.height = `${cssHeight}px`;
           visibleCanvas.getContext('2d', { alpha: false })?.drawImage(renderCanvas, 0, 0);
           onRendered?.();
         }
@@ -267,11 +269,11 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
         container.style.setProperty('--scale-round-y', '1px');
         container.replaceChildren();
         const renderCanvas = document.createElement('canvas');
-        const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 3);
+        const displayPixelRatio = Math.min(Math.max(window.devicePixelRatio || 1, 2), 4);
         const maxCanvasPixels = 24_000_000;
         const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height))));
-        renderCanvas.width = Math.floor(viewport.width * pixelRatio);
-        renderCanvas.height = Math.floor(viewport.height * pixelRatio);
+        renderCanvas.width = Math.ceil(viewport.width * pixelRatio - 1e-3);
+        renderCanvas.height = Math.ceil(viewport.height * pixelRatio - 1e-3);
         const renderContext = renderCanvas.getContext('2d', { alpha: false });
         renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
         const textContent = await page.getTextContent();
@@ -282,6 +284,8 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
         const visibleCanvas = canvasRef.current;
         visibleCanvas.width = renderCanvas.width;
         visibleCanvas.height = renderCanvas.height;
+        visibleCanvas.style.width = `${renderCanvas.width / pixelRatio}px`;
+        visibleCanvas.style.height = `${renderCanvas.height / pixelRatio}px`;
         visibleCanvas.getContext('2d', { alpha: false })?.drawImage(renderCanvas, 0, 0);
         onRendered?.();
       } catch (error) {

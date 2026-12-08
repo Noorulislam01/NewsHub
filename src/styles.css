@@ -889,10 +889,14 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-pdf-stage::-webkit-scrollbar{display:none;width:0;height:0}
 .reader-pdf-page-frame{position:relative;display:block;flex:none;max-width:none;margin:0 auto}
 .reader-pdf-page-frame canvas{position:relative;z-index:0}
-.reader-pdf-text-layer.textLayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor)*var(--min-font-size));--min-font-size-inv:calc(1/var(--min-font-size));position:absolute;inset:0;z-index:1;overflow:clip;line-height:1;opacity:1;color:transparent;text-align:initial;text-size-adjust:none;-webkit-text-size-adjust:none;transform-origin:0 0;user-select:text;-webkit-user-select:text}
+.reader-pdf-text-layer.textLayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor)*var(--min-font-size));--min-font-size-inv:calc(1/var(--min-font-size));color-scheme:only light;forced-color-adjust:none;caret-color:CanvasText;position:absolute;inset:0;z-index:1;overflow:clip;line-height:1;opacity:1;color:transparent;text-align:initial;text-size-adjust:none;-webkit-text-size-adjust:none;transform-origin:0 0;user-select:text;-webkit-user-select:text}
 .reader-pdf-text-layer.textLayer :is(span,br){position:absolute;color:transparent;white-space:pre;cursor:text;transform-origin:0 0}
 .reader-pdf-text-layer.textLayer>:not(.markedContent),.reader-pdf-text-layer.textLayer .markedContent span:not(.markedContent){z-index:1;--font-height:0;font-size:calc(var(--text-scale-factor)*var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .reader-pdf-text-layer.textLayer .markedContent{display:contents}
+.reader-pdf-text-layer.textLayer ::-moz-selection{color:transparent;-webkit-text-fill-color:transparent;background:rgba(0,0,255,.25);background:color-mix(in srgb,AccentColor,transparent 75%)}
+.reader-pdf-text-layer.textLayer ::selection{color:transparent;-webkit-text-fill-color:transparent;background:rgba(0,0,255,.25);background:color-mix(in srgb,AccentColor,transparent 75%)}
+.reader-pdf-text-layer.textLayer br::-moz-selection{background:transparent}
+.reader-pdf-text-layer.textLayer br::selection{background:transparent}
 .reader-dictionary-popover{position:fixed;z-index:360;width:min(340px,calc(100vw - 24px));max-height:min(300px,42dvh);overflow:auto;overscroll-behavior:contain;padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 14px 42px rgba(0,0,0,.38);font:400 .92rem/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .reader-dictionary-popover.is-mobile-pdf-lookup{right:12px;width:auto;border-radius:18px;box-shadow:0 10px 32px rgba(0,0,0,.32)}
 .reader-dictionary-popover{scrollbar-width:none;-ms-overflow-style:none}
