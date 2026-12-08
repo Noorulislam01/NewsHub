@@ -224,6 +224,138 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
   return <div className="reader-pdf-stage" ref={stageRef} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
 }
 
+function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
+  const holderRef = useRef(null);
+  const canvasRef = useRef(null);
+  const textLayerRef = useRef(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const holder = holderRef.current;
+    if (!holder) return undefined;
+    if (typeof IntersectionObserver !== 'function') { setVisible(true); return undefined; }
+    const scroller = holder.closest('.reader-pdf-scroll');
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) setVisible(entry.isIntersecting);
+    }, { root: scroller || null, rootMargin: '700px 0px' });
+    observer.observe(holder);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const textLayerContainer = textLayerRef.current;
+    if (!visible) {
+      if (canvas && canvas.width) { canvas.width = 0; canvas.height = 0; }
+      if (textLayerContainer) textLayerContainer.replaceChildren();
+      return undefined;
+    }
+    if (!pdf || !width || !canvas || !textLayerContainer) return undefined;
+    let cancelled = false;
+    let renderTask;
+    let textLayer;
+    (async () => {
+      try {
+        const page = await pdf.getPage(pageNumber);
+        if (cancelled || !canvasRef.current || !textLayerRef.current) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        const scale = width / baseViewport.width;
+        const viewport = page.getViewport({ scale });
+        const container = textLayerRef.current;
+        container.style.setProperty('--total-scale-factor', String(scale));
+        container.style.setProperty('--scale-round-x', '1px');
+        container.style.setProperty('--scale-round-y', '1px');
+        container.replaceChildren();
+        const renderCanvas = document.createElement('canvas');
+        const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 3);
+        const maxCanvasPixels = 24_000_000;
+        const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height))));
+        renderCanvas.width = Math.floor(viewport.width * pixelRatio);
+        renderCanvas.height = Math.floor(viewport.height * pixelRatio);
+        const renderContext = renderCanvas.getContext('2d', { alpha: false });
+        renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+        textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container, viewport });
+        await Promise.all([renderTask.promise, textLayer.render()]);
+        if (cancelled || !canvasRef.current) return;
+        const visibleCanvas = canvasRef.current;
+        visibleCanvas.width = renderCanvas.width;
+        visibleCanvas.height = renderCanvas.height;
+        visibleCanvas.getContext('2d', { alpha: false })?.drawImage(renderCanvas, 0, 0);
+        onRendered?.();
+      } catch (error) {
+        if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
+          console.error('Could not render PDF page:', error?.name || 'Unknown error');
+          onRendered?.();
+        }
+      }
+    })();
+    return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
+  }, [visible, pdf, pageNumber, width, onRendered]);
+
+  return <div className="reader-pdf-scroll-page" ref={holderRef} data-pdf-tone={tone} style={{ width: `${width}px`, aspectRatio: String(aspect) }} aria-label={`PDF page ${pageNumber}`}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label={`Selectable text for page ${pageNumber}`} /></div>;
+}
+
+function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered }) {
+  const scrollRef = useRef(null);
+  const [width, setWidth] = useState(0);
+  const [aspect, setAspect] = useState(8.5 / 11);
+  const lastPageRef = useRef(0);
+  const rafRef = useRef(0);
+  const firstRenderedRef = useRef(false);
+  const onChangeRef = useRef(onPageChange);
+  onChangeRef.current = onPageChange;
+  const handlePageRendered = useCallback(() => {
+    if (firstRenderedRef.current) return;
+    firstRenderedRef.current = true;
+    onRendered?.();
+  }, [onRendered]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(entries => setWidth(entries[0]?.contentRect.width || 0));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    pdf.getPage(1).then(page => {
+      const viewport = page.getViewport({ scale: 1 });
+      if (!cancelled && viewport.width) setAspect(viewport.width / viewport.height);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [pdf]);
+
+  const gap = 14;
+  const pageWidth = Math.max(1, Math.round(width * zoom));
+  const step = pageWidth / aspect + gap;
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || rafRef.current) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = 0;
+      const current = Math.max(1, Math.min(pdf.numPages, Math.round(el.scrollTop / step) + 1));
+      if (lastPageRef.current !== current) {
+        lastPageRef.current = current;
+        onChangeRef.current?.(current);
+      }
+    });
+  }, [step, pdf.numPages]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !width || lastPageRef.current === pageNumber) return;
+    lastPageRef.current = pageNumber;
+    el.scrollTop = (pageNumber - 1) * step;
+  }, [pageNumber, width, step]);
+
+  return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} />)}</div>;
+}
+
 const BOOK_COVER_CACHE = new Map();
 
 function BookCoverThumbnail({ book, resolveUrl }) {
@@ -308,6 +440,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [openingBook, setOpeningBook] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
   const [readerMode, setReaderMode] = useState('pdf');
+  const [pdfScroll, setPdfScroll] = useState(false);
   const [pdfTone, setPdfTone] = useState('original');
   const [readerControlsOpen, setReaderControlsOpen] = useState(false);
   const [readerControlsInteracted, setReaderControlsInteracted] = useState(false);
@@ -1415,6 +1548,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                 <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF mode</button>
                 <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Reading Mode</button>
               </nav>
+              {readerMode === 'pdf' && <div className="reader-pdf-tone-picker reader-nav-picker" role="group" aria-label="PDF page navigation">
+                <span>Page navigation</span>
+                <div>
+                  <button type="button" className={!pdfScroll ? 'is-active' : ''} aria-pressed={!pdfScroll} onClick={() => setPdfScroll(false)}>Page flip</button>
+                  <button type="button" className={pdfScroll ? 'is-active' : ''} aria-pressed={pdfScroll} onClick={() => setPdfScroll(true)}>Vertical scroll</button>
+                </div>
+              </div>}
               <div className="reader-pdf-tone-picker" role="group" aria-label="Page color">
                 <span>Page color</span>
                 <div>
@@ -1434,7 +1574,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </section>}
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onRendered={handleInitialPageRendered} /></div>
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onRendered={handleInitialPageRendered} />)}</div>
             : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem`, ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">

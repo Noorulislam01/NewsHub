@@ -1161,6 +1161,14 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-pdf-tone-picker button{min-width:0;min-height:38px;display:flex;align-items:center;justify-content:center;gap:7px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--ink);font:600 .78rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
 .reader-pdf-tone-picker button.is-active{border-color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 36%,transparent)}
 .reader-pdf-tone-picker button i{width:14px;height:14px;flex:none;border:1px solid color-mix(in srgb,var(--ink) 28%,transparent);border-radius:50%}
+.reader-nav-picker>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+.reader-pdf-scroll{position:relative;width:100%;min-height:0;flex:1;overflow-y:auto;overflow-x:auto;background:var(--bg);overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;-ms-overflow-style:none}
+.reader-pdf-scroll::-webkit-scrollbar{display:none;width:0;height:0}
+.reader-pdf-scroll-page{position:relative;display:block;flex:none;margin:0 auto var(--reader-pdf-gap,14px);background:#fff;box-shadow:0 6px 22px rgba(0,0,0,.22);overflow:hidden}
+.reader-pdf-scroll-page canvas{display:block;width:100%;height:100%;background:#fff}
+.reader-pdf-scroll-page .reader-pdf-text-layer{position:absolute;inset:0}
+.reader-pdf-scroll-page[data-pdf-tone="gray"] canvas{filter:grayscale(1) invert(1) contrast(.52)}
+.reader-pdf-scroll-page[data-pdf-tone="dark"] canvas{filter:invert(1) hue-rotate(180deg)}
 @media(max-width:760px){.reader-controls-panel{right:10px;width:min(360px,calc(100vw - 20px));max-height:calc(100dvh - 120px - env(safe-area-inset-top,0px));padding:12px}.reader-controls-panel .reader-mode-tabs{gap:6px}.reader-controls-panel .reader-mode-tabs button{padding-inline:7px;font-size:.78rem}}
 .reader-document-header{gap:12px}
 .reader-back-button,.reader-controls-toggle{width:42px;min-width:42px;height:42px;min-height:42px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink)}
