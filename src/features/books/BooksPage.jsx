@@ -148,7 +148,7 @@ async function sha256Pdf(blob) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function PdfCanvasPage({ pdf, pageNumber, zoom, onRendered }) {
+function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
   const stageRef = useRef(null);
   const pageFrameRef = useRef(null);
   const canvasRef = useRef(null);
@@ -214,7 +214,7 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, onRendered }) {
     return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
   }, [pdf, pageNumber, stageWidth, zoom, onRendered]);
 
-  return <div className="reader-pdf-stage" ref={stageRef} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
+  return <div className="reader-pdf-stage" ref={stageRef} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
 }
 
 export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange }) {
@@ -242,6 +242,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [openingBook, setOpeningBook] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
   const [readerMode, setReaderMode] = useState('pdf');
+  const [pdfTone, setPdfTone] = useState('original');
   const [readerControlsOpen, setReaderControlsOpen] = useState(false);
   const [readerControlsInteracted, setReaderControlsInteracted] = useState(false);
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
@@ -611,7 +612,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     }
     setFolderSaving(false);
   }
-  const animatePageFlip = useCallback((direction, mode) => {
+  const animatePageFlip = useCallback((direction, mode, tone = 'original') => {
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
     const reader = readerDocumentRef.current;
     const surface = reader?.querySelector(mode === 'pdf' ? '.reader-pdf-viewer' : '.reader-text');
@@ -645,9 +646,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       boxShadow: '0 0 24px rgba(0,0,0,.22)', willChange: 'transform'
     });
     const front = document.createElement('div');
+    const pdfPageBackground = tone === 'dark' ? '#252a33' : tone === 'gray' ? '#bfc4cc' : '#fff';
+    const pdfToneFilter = tone === 'dark' ? 'invert(1) hue-rotate(180deg)' : tone === 'gray' ? 'grayscale(1) brightness(.88) contrast(.92)' : 'none';
     Object.assign(front.style, {
       position: 'absolute', inset: '0', overflow: 'hidden', backfaceVisibility: 'hidden',
-      background: mode === 'pdf' ? '#fff' : (getComputedStyle(page).backgroundColor === 'rgba(0, 0, 0, 0)' ? 'var(--bg)' : getComputedStyle(page).backgroundColor)
+      background: mode === 'pdf' ? pdfPageBackground : (getComputedStyle(page).backgroundColor === 'rgba(0, 0, 0, 0)' ? 'var(--bg)' : getComputedStyle(page).backgroundColor)
     });
 
     if (mode === 'pdf') {
@@ -660,7 +663,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       snapshot.getContext('2d')?.drawImage(sourceCanvas, 0, 0, snapshot.width, snapshot.height);
       const image = document.createElement('img');
       image.src = snapshot.toDataURL('image/jpeg', 0.9);
-      Object.assign(image.style, { width: '100%', height: '100%', display: 'block' });
+      Object.assign(image.style, { width: '100%', height: '100%', display: 'block', filter: pdfToneFilter });
       front.append(image);
     } else {
       const clone = page.cloneNode(true);
@@ -679,7 +682,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     Object.assign(back.style, {
       position: 'absolute', inset: '0', backfaceVisibility: 'hidden', transform: 'rotateY(180deg)',
       background: mode === 'pdf'
-        ? 'linear-gradient(90deg,rgba(0,0,0,.18),#fff 12%,#f8f7f4 88%,rgba(0,0,0,.12))'
+        ? `linear-gradient(90deg,rgba(0,0,0,.18),${pdfPageBackground} 12%,${pdfPageBackground} 88%,rgba(0,0,0,.12))`
         : 'linear-gradient(90deg,rgba(0,0,0,.16),var(--surface) 12%,var(--surface) 88%,rgba(0,0,0,.1))',
       border: '1px solid rgba(0,0,0,.12)'
     });
@@ -706,7 +709,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const targetPage = Math.max(1, Math.min(pdf.numPages, Math.trunc(Number(page) || 1)));
     const previousPage = pageNumberRef.current;
     pageNumberRef.current = targetPage;
-    if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode);
+    if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode, pdfTone);
     setPageNumber(targetPage);
     setPageInput(String(targetPage));
     setPageText('');
@@ -717,7 +720,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const text = formatExtractedPage(content);
       setPageText(text.slice(0, MAX_PAGE_TEXT));
     } catch (readError) { setError(friendlyError(readError)); }
-  }, [animatePageFlip, readerMode]);
+  }, [animatePageFlip, readerMode, pdfTone]);
 
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
@@ -1298,10 +1301,20 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                 <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 2.4} onClick={() => setZoom(value => Math.min(2.4, Math.round((value + 0.2) * 10) / 10))}>+</button>
                 <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
               </div>
+              {readerMode === 'pdf' && <div className="reader-pdf-tone-picker" role="group" aria-label="PDF page color">
+                <span>Page color</span>
+                <div>
+                  {[
+                    ['original', 'Original', '#fff'],
+                    ['gray', 'Gray', '#bfc4cc'],
+                    ['dark', 'Dark', '#252a33']
+                  ].map(([tone, label, swatch]) => <button key={tone} type="button" className={pdfTone === tone ? 'is-active' : ''} aria-pressed={pdfTone === tone} onClick={() => setPdfTone(tone)}><i style={{ backgroundColor: swatch }} aria-hidden="true" />{label}</button>)}
+                </div>
+              </div>}
             </section>}
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} onRendered={handleInitialPageRendered} /></div>
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onRendered={handleInitialPageRendered} /></div>
             : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem` }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
