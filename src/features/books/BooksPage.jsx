@@ -662,8 +662,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       boxShadow: '0 0 24px rgba(0,0,0,.22)', willChange: 'transform'
     });
     const front = document.createElement('div');
-    const pdfPageBackground = tone === 'dark' ? '#252a33' : tone === 'gray' ? '#bfc4cc' : '#fff';
-    const pdfToneFilter = tone === 'dark' ? 'invert(1) hue-rotate(180deg)' : tone === 'gray' ? 'grayscale(1) brightness(.88) contrast(.92)' : 'none';
+    const pdfPageBackground = tone === 'dark' ? '#252a33' : tone === 'gray' ? '#454b57' : '#fff';
+    const pdfToneFilter = tone === 'dark' ? 'invert(1) hue-rotate(180deg)' : tone === 'gray' ? 'grayscale(1) invert(1) contrast(.52)' : 'none';
     Object.assign(front.style, {
       position: 'absolute', inset: '0', overflow: 'hidden', backfaceVisibility: 'hidden',
       background: mode === 'pdf' ? pdfPageBackground : (getComputedStyle(page).backgroundColor === 'rgba(0, 0, 0, 0)' ? 'var(--bg)' : getComputedStyle(page).backgroundColor)
@@ -1293,7 +1293,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </>}
       </>}
     </> : <>
-      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}`} ref={readerDocumentRef}>
+      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}${readerControlsOpen ? ' reader-controls-open' : ''}`} ref={readerDocumentRef}>
         <span className="reader-page-indicator" aria-live="polite" aria-label={`Page ${pageNumber} of ${documentHandle.pdf.numPages}`}>{pageNumber} / {documentHandle.pdf.numPages}</span>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
@@ -1324,7 +1324,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                 <div>
                   {[
                     ['original', 'Original', '#fff'],
-                    ['gray', 'Gray', '#bfc4cc'],
+                    ['gray', 'Gray', '#454b57'],
                     ['dark', 'Dark', '#252a33']
                   ].map(([tone, label, swatch]) => <button key={tone} type="button" className={pdfTone === tone ? 'is-active' : ''} aria-pressed={pdfTone === tone} onClick={() => setPdfTone(tone)}><i style={{ backgroundColor: swatch }} aria-hidden="true" />{label}</button>)}
                 </div>
@@ -1333,7 +1333,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>
           {readerMode === 'pdf'
             ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onRendered={handleInitialPageRendered} /></div>
-            : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem`, ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#bfc4cc', color: '#1c2230' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
+            : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem`, ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <div className="reader-action-dock-inner">

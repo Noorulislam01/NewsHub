@@ -787,7 +787,9 @@ main.book-reader-open{width:100%;max-width:none;margin:0;padding:0 0 calc(var(--
 .reader-back-button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .reader-document-title{min-width:0;text-align:left}
 .reader-document-title h1{max-width:100%;font-size:clamp(1rem,1.6vw,1.22rem);font-weight:700;line-height:1.3;letter-spacing:-.015em}
-.reader-page-indicator{padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--mute);font:600 .77rem/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap}
+.reader-page-indicator{padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--mute);font:600 .77rem/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;transition:opacity .16s ease,visibility .16s ease}
+/* Hide the page pill while the settings panel is open so it does not sit over it. */
+.reader-open-layout.reader-controls-open .reader-page-indicator{opacity:0;visibility:hidden;pointer-events:none}
 .reader-action-dock{--reader-dock-height:62px;padding:8px 16px calc(8px + env(safe-area-inset-bottom,0px))}
 .reader-action-dock-inner{grid-template-columns:minmax(0,.72fr) minmax(0,1.28fr);gap:10px}
 .reader-action-dock-inner>.btn,.reader-action-dock .reader-question-form,.reader-action-dock .reader-question-form input,.reader-action-dock .reader-question-form>.btn{min-height:44px}
@@ -1146,7 +1148,7 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-controls-panel .reader-pdf-zoom{display:flex;justify-content:space-between;gap:7px}
 .reader-controls-panel .reader-pdf-zoom .btn{min-width:40px;min-height:38px;padding:6px 10px}
 .reader-controls-panel .reader-pdf-zoom .reader-fullscreen{flex:1}
-.reader-pdf-page-frame[data-pdf-tone="gray"] canvas{filter:grayscale(1) brightness(.88) contrast(.92)}
+.reader-pdf-page-frame[data-pdf-tone="gray"] canvas{filter:grayscale(1) invert(1) contrast(.52)}
 .reader-pdf-page-frame[data-pdf-tone="dark"] canvas{filter:invert(1) hue-rotate(180deg)}
 .reader-pdf-tone-picker{display:grid;gap:8px;padding-top:10px;border-top:1px solid var(--line)}
 .reader-pdf-tone-picker>span{color:var(--mute);font-size:.8rem;font-weight:650}
