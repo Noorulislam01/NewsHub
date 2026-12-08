@@ -1090,7 +1090,7 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 @keyframes reader-book-menu-centered-in{from{opacity:0;transform:translate(-50%,-5px) scale(.97)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
 .reader-library-upload{z-index:120;isolation:isolate;opacity:1;background-color:var(--surface);background-image:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .reader-library-upload:hover:not(:disabled),.reader-library-upload:disabled{opacity:1;background-color:var(--surface)}
-.reader-book-opening-screen{position:fixed;inset:0;z-index:3000;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);color:var(--ink);animation:reader-upload-fade-in .14s ease-out both}
+.reader-book-opening-screen{position:fixed;inset:0;z-index:3000;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);color:var(--ink)}
 .reader-book-opening-toolbar{position:relative;z-index:1;flex:none;min-height:64px;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px clamp(14px,2vw,26px);border-bottom:1px solid var(--line);background:var(--surface)}
 .reader-book-opening-toolbar>div{min-width:0;display:flex;flex-direction:column;gap:2px}
 .reader-book-opening-toolbar small{color:var(--mute);font:500 .7rem/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}

@@ -148,7 +148,7 @@ async function sha256Pdf(blob) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function PdfCanvasPage({ pdf, pageNumber, zoom }) {
+function PdfCanvasPage({ pdf, pageNumber, zoom, onRendered }) {
   const stageRef = useRef(null);
   const pageFrameRef = useRef(null);
   const canvasRef = useRef(null);
@@ -203,12 +203,16 @@ function PdfCanvasPage({ pdf, pageNumber, zoom }) {
         if (cancelled) return;
         textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container: textLayerContainer, viewport });
         await Promise.all([renderTask.promise, textLayer.render()]);
+        if (!cancelled) onRendered?.();
       } catch (error) {
-        if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') console.error('Could not render PDF page:', error?.name || 'Unknown error');
+        if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
+          console.error('Could not render PDF page:', error?.name || 'Unknown error');
+          onRendered?.();
+        }
       }
     })();
     return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
-  }, [pdf, pageNumber, stageWidth, zoom]);
+  }, [pdf, pageNumber, stageWidth, zoom, onRendered]);
 
   return <div className="reader-pdf-stage" ref={stageRef} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
 }
@@ -272,6 +276,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const dictionaryAutoScrollUntilRef = useRef(0);
   const restoredReaderForUserRef = useRef('');
   const ignoreReaderClickUntilRef = useRef(0);
+
+  const handleInitialPageRendered = useCallback(() => setOpeningBook(null), []);
 
   function getSignedBookUrl(book) {
     const cached = signedBookUrlCacheRef.current.get(book.id);
@@ -611,10 +617,15 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setSelectedId(book.id);
       setReaderMode(startMode === 'text' ? 'text' : 'pdf');
       await readPage(pdf, startPage);
+      if (startMode === 'text') {
+        await new Promise(resolve => window.requestAnimationFrame(() => resolve()));
+        setOpeningBook(null);
+      }
     } catch (openError) {
       setError(friendlyError(openError));
+      setOpeningBook(null);
       onReaderOpenChange?.(false);
-    } finally { setOpeningBook(null); setBusy(false); }
+    } finally { setBusy(false); }
   }
 
   useEffect(() => {
@@ -1131,7 +1142,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </div>
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} /></div>
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} onRendered={handleInitialPageRendered} /></div>
             : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem` }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
@@ -1177,7 +1188,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       </div>,
       document.body
     )}
-    {openingBook && !documentHandle && createPortal(
+    {openingBook && createPortal(
       <div className="reader-book-opening-screen" role="status" aria-live="polite" aria-busy="true">
         <header className="reader-book-opening-toolbar">
           <div><small>My Books</small><strong title={openingBook.title}>{openingBook.title}</strong></div>
@@ -1191,10 +1202,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <div className="reader-book-opening-progress" aria-hidden="true"><span /></div>
           </div>
         </main>
-        <footer className="reader-book-opening-dock" aria-hidden="true">
-          <button type="button" disabled>Summarize</button>
-          <div><input type="text" placeholder="Ask Gemini about anything…" disabled /><button type="button" disabled aria-label="Ask Gemini">⌕</button></div>
-        </footer>
       </div>,
       document.body
     )}
