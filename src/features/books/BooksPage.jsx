@@ -240,6 +240,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderMenuInteracted, setFolderMenuInteracted] = useState(false);
   const [bookMenuOpenId, setBookMenuOpenId] = useState('');
   const [bookMenuInteractedId, setBookMenuInteractedId] = useState('');
+  const [bookPendingRename, setBookPendingRename] = useState(null);
+  const [bookEditingName, setBookEditingName] = useState('');
+  const [bookUpdating, setBookUpdating] = useState(false);
   const [folderEditingName, setFolderEditingName] = useState('');
   const [folderUpdating, setFolderUpdating] = useState(false);
   const [folderPendingRemoval, setFolderPendingRemoval] = useState(null);
@@ -583,6 +586,28 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setFolderEditingName('');
     }
     setFolderUpdating(false);
+  }
+
+  async function renameBook(event) {
+    event.preventDefault();
+    const book = bookPendingRename;
+    const title = bookEditingName.trim();
+    if (!book || !title || !supabase || !authUser) return;
+    setBookUpdating(true);
+    setError('');
+    const { data, error: updateError } = await supabase.from('user_books').update({ title }).eq('id', book.id).select('id,title,storage_path,file_size,page_count,created_at').single();
+    if (updateError) {
+      const message = String(updateError.message || '');
+      if (updateError.code === '42501' || updateError.code === 'PGRST116' || /row-level security|permission denied/i.test(message)) {
+        setError('Book renaming is not enabled in Supabase yet. Run supabase/migrations/202612080004_user_book_rename.sql in the Supabase SQL Editor, then reload My Books.');
+      } else setError(friendlyError(updateError));
+    }
+    else {
+      setBooks(current => current.map(item => item.id === book.id ? { ...item, ...data } : item));
+      setBookPendingRename(null);
+      setBookEditingName('');
+    }
+    setBookUpdating(false);
   }
 
   async function deleteFolder(folder) {
@@ -1310,6 +1335,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <button className="reader-book-more reader-more-toggle" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} data-menu-used={bookMenuInteractedId === book.id} onClick={() => { setBookMenuInteractedId(book.id); setBookMenuOpenId(current => current === book.id ? '' : book.id); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
               <button type="button" role="menuitem" onClick={() => { openBookFolders(book); setBookMenuOpenId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Organize in folders</button>
+              <button type="button" role="menuitem" onClick={() => { setBookPendingRename(book); setBookEditingName(book.title); setError(''); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg>Rename book</button>
               <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(activeFolder ? { action: 'remove-folder', book, folderId: activeFolder.id, folderName: activeFolder.name } : { action: 'delete', book }); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{activeFolder ? 'Remove from folder' : 'Delete book'}</button>
             </div></>}
           </div>
@@ -1408,6 +1434,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <div className="reader-book-opening-progress" aria-hidden="true"><span /></div>
           </div>
         </main>
+      </div>,
+      document.body
+    )}
+    {bookPendingRename && createPortal(
+      <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !bookUpdating) { setBookPendingRename(null); setBookEditingName(''); } }}>
+        <form className="auth-dialog account-confirm-dialog reader-folder-dialog" role="dialog" aria-modal="true" onSubmit={renameBook} aria-labelledby="renameBookTitle">
+          <button className="auth-close" type="button" aria-label="Close rename dialog" onClick={() => { if (!bookUpdating) { setBookPendingRename(null); setBookEditingName(''); } }} disabled={bookUpdating}>×</button>
+          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg></div><h2 id="renameBookTitle">Rename book</h2></div>
+          <p className="auth-intro">Update the title of <strong>{bookPendingRename.title}</strong>.</p>
+          {error && <p className="reader-error" role="alert">{error}</p>}
+          <label className="auth-field" htmlFor="renameBookName">Book name<input id="renameBookName" type="text" value={bookEditingName} onChange={event => setBookEditingName(event.target.value)} maxLength={180} required autoFocus placeholder={bookPendingRename.title} /></label>
+          <div className="account-confirm-actions"><button className="btn" type="button" onClick={() => { setBookPendingRename(null); setBookEditingName(''); }} disabled={bookUpdating}>Cancel</button><button className="btn primary" type="submit" disabled={bookUpdating || !bookEditingName.trim()}>{bookUpdating ? 'Saving…' : 'Save name'}</button></div>
+        </form>
       </div>,
       document.body
     )}
