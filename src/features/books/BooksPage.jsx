@@ -1057,16 +1057,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         {loading && books.length === 0 && <div className="research-state" role="status">Loading your books…</div>}
         {!loading && books.length === 0 && <div className="research-state"><h2>No PDFs yet</h2><p>Upload a PDF to add your first book.</p></div>}
         {!loading && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF to add it to this folder.</p></div>}
-        <div className="reader-book-grid">{visibleBooks.map(book => <article className="reader-book-card" key={book.id}>
-          <button type="button" className="reader-book-open" onClick={() => openBook(book)} disabled={busy}>
-            <span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span>
+        <div className="reader-book-grid">{visibleBooks.map(book => <article className={`reader-book-card${bookMenuOpenId === book.id ? ' is-menu-open' : ''}`} key={book.id}>
+          <button type="button" className="reader-book-open" onClick={() => openBook(book)} disabled={busy} aria-label={`Open ${book.title}`}>
+            <span className="reader-book-art" aria-hidden="true"><svg viewBox="0 0 120 132"><path className="reader-book-pages" d="M23 14h76a9 9 0 0 1 9 9v91H33a10 10 0 0 1-10-10z"/><path className="reader-book-face" d="M12 14h76a9 9 0 0 1 9 9v91H22a10 10 0 0 1-10-10z"/><path className="reader-book-spine" d="M27 16v96"/><path className="reader-book-detail" d="M42 43h34"/></svg></span>
           </button>
+          <div className="reader-book-info-row">
+          <button type="button" className="reader-book-title-button" onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span></button>
           <div className="reader-book-actions-wrap">
             <button className="reader-book-more" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} onClick={() => setBookMenuOpenId(current => current === book.id ? '' : book.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
               <button type="button" role="menuitem" onClick={() => { openBookFolders(book); setBookMenuOpenId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Organize in folders</button>
               <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(book); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete book</button>
             </div></>}
+          </div>
           </div>
         </article>)}</div>
         <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDFs' : `Upload PDFs to ${activeFolderName}`} title={busy ? 'Uploading PDFs' : 'Upload PDF'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
