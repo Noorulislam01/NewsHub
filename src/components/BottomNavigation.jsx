@@ -60,7 +60,7 @@ export default function BottomNavigation({ activeTab, savedCount, authUser, save
     <nav className="bottom-navigation-shell ui" aria-label="Main navigation">
       <div className="bottom-navigation">
         {[
-          ['home', 'News'], ['research', 'Research'], ['books', 'My Books'], ['ask', 'Ask Me'], ['library', 'Library']
+          ['home', 'News'], ['research', 'Research'], ['ask', 'Ask Me'], ['library', 'Library'], ['books', 'My Books']
         ].map(([tab, label]) => <button
           className={`bottom-tab${activeTab === tab ? ' is-active' : ''}`}
           type="button"

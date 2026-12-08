@@ -142,6 +142,12 @@ function readableBookTitle(title) {
   return String(title || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+async function sha256Pdf(blob) {
+  if (!globalThis.crypto?.subtle) throw new Error('Secure duplicate checking is unavailable in this browser. Use HTTPS or a current browser, then retry.');
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function PdfCanvasPage({ pdf, pageNumber, zoom }) {
   const stageRef = useRef(null);
   const pageFrameRef = useRef(null);
@@ -210,7 +216,7 @@ function PdfCanvasPage({ pdf, pageNumber, zoom }) {
 export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange }) {
   const [books, setBooks] = useState([]);
   const [folders, setFolders] = useState([]);
-  const [activeFolderId, setActiveFolderId] = useState('all');
+  const [activeFolderId, setActiveFolderId] = useState('folders');
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const [folderDialogBook, setFolderDialogBook] = useState(null);
   const [selectedBookFolderIds, setSelectedBookFolderIds] = useState([]);
@@ -219,6 +225,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderSaving, setFolderSaving] = useState(false);
   const [folderManagementOpen, setFolderManagementOpen] = useState(false);
   const [folderEditingId, setFolderEditingId] = useState('');
+  const [folderActionsOpen, setFolderActionsOpen] = useState(false);
+  const [bookMenuOpenId, setBookMenuOpenId] = useState('');
   const [folderEditingName, setFolderEditingName] = useState('');
   const [folderUpdating, setFolderUpdating] = useState(false);
   const [folderPendingRemoval, setFolderPendingRemoval] = useState(null);
@@ -257,6 +265,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const readerLastTapRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
   const dictionaryRequestIdRef = useRef(0);
+  const bookHashCacheRef = useRef(new Map());
   const dictionaryAutoScrollUntilRef = useRef(0);
   const restoredReaderForUserRef = useRef('');
   const ignoreReaderClickUntilRef = useRef(0);
@@ -355,7 +364,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }, [authUser]);
 
   useEffect(() => { loadBooks(); }, [loadBooks]);
-  useEffect(() => { setActiveFolderId('all'); }, [authUser?.id]);
+  useEffect(() => { setActiveFolderId('folders'); }, [authUser?.id]);
 
   async function createFolder(event) {
     event.preventDefault();
@@ -404,7 +413,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     else {
       setFolders(current => current.filter(item => item.id !== folder.id));
       setBooks(current => current.map(book => ({ ...book, folder_ids: (book.folder_ids || []).filter(id => id !== folder.id) })));
-      if (activeFolderId === folder.id) setActiveFolderId('all');
+      if (activeFolderId === folder.id) setActiveFolderId('folders');
       setFolderPendingRemoval(null);
     }
     setFolderDeleting(false);
@@ -626,7 +635,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setUploadStatus('Preparing your PDFs…');
     setBusy(true);
     const uploadedBooks = [];
-    const folderId = activeFolderId !== 'all' ? activeFolderId : null;
+    const skippedDuplicates = [];
+    const uploadedHashes = new Set();
+    const folderId = activeFolderId !== 'all' && activeFolderId !== 'folders' ? activeFolderId : null;
     try {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const { data: { session } } = await supabase.auth.getSession();
@@ -637,6 +648,26 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         setUploadStatus(validFiles.length > 1 ? `Uploading PDF ${index + 1} of ${validFiles.length}…` : 'Uploading your PDF…');
         let path = '';
         try {
+          setUploadStatus(`Checking PDF ${index + 1} of ${validFiles.length} for duplicates…`);
+          const contentHash = await sha256Pdf(file);
+          let duplicate = uploadedHashes.has(contentHash);
+          const sameSizeBooks = books.filter(book => Number(book.file_size) === file.size);
+          for (const existingBook of sameSizeBooks) {
+            if (duplicate) break;
+            let existingHash = bookHashCacheRef.current.get(existingBook.id);
+            if (!existingHash) {
+              const { data: existingPdf, error: downloadError } = await supabase.storage.from('user-books').download(existingBook.storage_path);
+              if (downloadError || !existingPdf) throw new Error(`Could not check whether “${file.name}” is already in your library. Please retry.`);
+              existingHash = await sha256Pdf(existingPdf);
+              bookHashCacheRef.current.set(existingBook.id, existingHash);
+            }
+            if (existingHash === contentHash) duplicate = true;
+          }
+          if (duplicate) {
+            skippedDuplicates.push(file.name);
+            continue;
+          }
+          uploadedHashes.add(contentHash);
           const id = crypto.randomUUID();
           path = `${session.user.id}/${id}.pdf`;
           const { error: uploadError } = await supabase.storage.from('user-books').upload(path, file, { contentType: 'application/pdf', upsert: false });
@@ -666,12 +697,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       }
 
       if (uploadedBooks.length) setBooks(current => [...uploadedBooks, ...current]);
-      if (validFiles.length === 1 && uploadedBooks.length === 1 && failedFiles.length === 0) {
-        setUploadStatus('Opening your book…');
-        await openBook(uploadedBooks[0]);
-      } else if (uploadedBooks.length) {
-        setUploadResult(`${uploadedBooks.length} PDF${uploadedBooks.length === 1 ? '' : 's'} uploaded to your bookshelf.`);
-      }
+      const uploadMessages = [];
+      if (uploadedBooks.length) uploadMessages.push(`${uploadedBooks.length} PDF${uploadedBooks.length === 1 ? '' : 's'} uploaded to your bookshelf.`);
+      if (skippedDuplicates.length) uploadMessages.push(`${skippedDuplicates.length} duplicate PDF${skippedDuplicates.length === 1 ? '' : 's'} skipped: ${skippedDuplicates.join(', ')}.`);
+      if (uploadMessages.length) setUploadResult(uploadMessages.join(' '));
       if (failedFiles.length) setError(failedFiles.join(' '));
     } catch (uploadError) { setError(friendlyError(uploadError)); }
     finally {
@@ -705,6 +734,55 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (!authUser?.id || !documentHandle?.book?.id) return;
     saveReaderProgress(authUser.id, documentHandle.book.id, pageNumber, readerMode, false);
   }
+
+  function closeBookReader() {
+    markReaderClosed();
+    setDocumentHandle(null);
+    setPageText('');
+    setReaderConversation([]);
+    setAssistantSheetOpen(false);
+    pdfRef.current?.destroy?.();
+    pdfRef.current = null;
+    onReaderOpenChange?.(false);
+  }
+
+  useEffect(() => {
+    if (!activeFolderId || activeFolderId === 'folders') return undefined;
+    const folderHistoryKey = `onh-books-folder-${activeFolderId}-${Date.now()}`;
+    const previousState = window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
+    let returnedByPop = false;
+    window.history.pushState({ ...previousState, onhBookFolder: folderHistoryKey }, '', window.location.href);
+    const handlePopState = event => {
+      if (event.state?.onhBookFolder === folderHistoryKey) return;
+      if (event.state?.onhAppTab && event.state.onhAppTab !== 'books') return;
+      returnedByPop = true;
+      setActiveFolderId('folders');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      if (!returnedByPop && window.history.state?.onhBookFolder === folderHistoryKey) window.history.back();
+    };
+  }, [activeFolderId]);
+
+  useEffect(() => {
+    const bookId = documentHandle?.book?.id;
+    if (!bookId) return undefined;
+    const readerHistoryKey = `onh-book-reader-${bookId}-${Date.now()}`;
+    const previousState = window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
+    let returnedByPop = false;
+    window.history.pushState({ ...previousState, onhBookReader: readerHistoryKey }, '', window.location.href);
+    const handlePopState = event => {
+      if (event.state?.onhBookReader === readerHistoryKey) return;
+      returnedByPop = true;
+      closeBookReader();
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      if (!returnedByPop && window.history.state?.onhBookReader === readerHistoryKey) window.history.back();
+    };
+  }, [documentHandle?.book?.id]);
 
   async function askBook(event, mode) {
     event.preventDefault();
@@ -920,48 +998,86 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const visibleBooks = activeFolderId === 'all'
     ? books
     : books.filter(book => (book.folder_ids || []).includes(activeFolderId));
-  const activeFolderName = folders.find(folder => folder.id === activeFolderId)?.name || '';
+  const activeFolderName = activeFolderId === 'all' ? 'All Books' : folders.find(folder => folder.id === activeFolderId)?.name || '';
+  const activeFolder = folders.find(folder => folder.id === activeFolderId);
 
-  return <section className="books-page ui reader-page" hidden={hidden} aria-labelledby="booksTitle">
+  return <section className="books-page ui reader-page" hidden={hidden} aria-labelledby={activeFolderId === 'folders' ? 'booksTitle' : undefined} aria-label={activeFolderId === 'folders' ? undefined : activeFolderName}>
     {!documentHandle ? <>
-      <header className="books-page-header reader-heading"><div><h1 id="booksTitle">My Books</h1><p>Upload PDFs, read in text mode, summarize pages, and ask Gemini questions.</p></div>
-      </header>
+      {activeFolderId === 'folders' && <header className="books-page-header reader-heading"><div><h1 id="booksTitle">My Books</h1><p>Upload PDFs, read in text mode, summarize pages, and ask Gemini questions.</p></div></header>}
       {authLoading && <div className="research-state reader-signin" role="status"><h2>Restoring your bookshelf…</h2></div>}
       {!authLoading && !authUser && <div className="research-state reader-signin"><h2>Your private book shelf</h2><p>Sign in to upload PDFs and keep them in your account.</p><button className="btn primary" type="button" onClick={() => onRequireLogin?.('Sign in to upload and read your books.')}>Sign in</button></div>}
       {error && <div className="note" role="alert">{error}</div>}
       {uploadResult && <div className="note info" role="status">{uploadResult}</div>}
       {!authLoading && authUser && <>
-        <div className="reader-library-title reader-folder-toolbar">
-          <nav className="reader-folder-tabs" aria-label="Book folders">
-            <button type="button" className={activeFolderId === 'all' ? 'is-active' : ''} aria-pressed={activeFolderId === 'all'} onClick={() => setActiveFolderId('all')}><span>All books</span></button>
-            {folders.map(folder => <button type="button" key={folder.id} className={activeFolderId === folder.id ? 'is-active' : ''} aria-pressed={activeFolderId === folder.id} onClick={() => setActiveFolderId(folder.id)}><span>{folder.name}</span></button>)}
-            {folders.length > 0 && <button className="reader-library-refresh-inline reader-manage-folders-button" type="button" onClick={() => { setFolderEditingId(''); setFolderEditingName(''); setFolderManagementOpen(true); }} aria-label="Manage folders" title="Manage folders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="11" cy="17" r="1.5"/></svg></button>}
-            <button className="reader-library-refresh-inline reader-create-folder-button" type="button" onClick={() => { setFolderName(''); setFolderDialogBook(null); setFolderDialogOpen(true); }} aria-label="Create folder" title="Create folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10.5v6m-3-3h6"/></svg></button>
-          </nav>
-          <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={uploadBook} />
-        </div>
+        {activeFolderId === 'folders' ? <section className="reader-folder-section" aria-label="Book folders">
+          <div className="reader-folder-grid" aria-label="Book folders">
+            <button type="button" className={`reader-folder-card${activeFolderId === 'all' ? ' is-active' : ''}`} aria-pressed={activeFolderId === 'all'} aria-label={`All Books, ${books.length} ${books.length === 1 ? 'item' : 'items'}`} onClick={() => setActiveFolderId('all')}>
+              <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/></svg>
+              <strong>All Books</strong><span>{books.length} {books.length === 1 ? 'item' : 'items'}</span>
+            </button>
+            {folders.map(folder => {
+              const itemCount = books.filter(book => (book.folder_ids || []).includes(folder.id)).length;
+              return <button type="button" key={folder.id} className={`reader-folder-card${activeFolderId === folder.id ? ' is-active' : ''}`} aria-pressed={activeFolderId === folder.id} aria-label={`${folder.name}, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}`} onClick={() => setActiveFolderId(folder.id)}>
+                <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/></svg>
+                <strong>{folder.name}</strong><span>{itemCount} {itemCount === 1 ? 'item' : 'items'}</span>
+              </button>;
+            })}
+            <button className="reader-folder-card reader-folder-create-card" type="button" onClick={() => { setFolderName(''); setFolderDialogBook(null); setFolderDialogOpen(true); }} aria-label="Create folder">
+              <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M24 18v12m-6-6h12"/></svg>
+              <strong>Create folder</strong><span>Organize your PDFs</span>
+            </button>
+          </div>
+        </section> : <section className="reader-folder-contents" aria-label={`${activeFolderName} books`}>
+          <header className="reader-folder-content-heading">
+            <div className="reader-folder-heading-main">
+              <nav className="reader-folder-breadcrumb" aria-label="Breadcrumb">
+                <button type="button" onClick={() => setActiveFolderId('folders')}>My Books</button>
+                <span aria-hidden="true">/</span>
+                {folderEditingId === activeFolderId && activeFolder ? <form className="reader-folder-rename-inline" onSubmit={event => { event.preventDefault(); renameFolder(activeFolder); }}>
+                  <input autoFocus aria-label="Folder name" value={folderEditingName} onChange={event => setFolderEditingName(event.target.value)} maxLength={80} />
+                  <button type="submit" disabled={folderUpdating || !folderEditingName.trim()} aria-label="Save folder name" title="Save"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg></button>
+                  <button type="button" onClick={() => { setFolderEditingId(''); setFolderEditingName(''); }} aria-label="Cancel rename" title="Cancel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+                </form> : <h2 aria-current="page">{activeFolderName}</h2>}
+              </nav>
+              <div className="reader-folder-content-title">
+                <p>{visibleBooks.length} {visibleBooks.length === 1 ? 'book' : 'books'}</p>
+              </div>
+            </div>
+            {activeFolder && <div className="reader-folder-actions-wrap">
+              <button className="reader-folder-more" type="button" aria-label={`Folder options for ${activeFolder.name}`} aria-expanded={folderActionsOpen} onClick={() => setFolderActionsOpen(value => !value)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+              {folderActionsOpen && <><button className="reader-folder-menu-dismiss" type="button" aria-label="Close folder options" onClick={() => setFolderActionsOpen(false)}></button><div className="reader-folder-menu" role="menu">
+                <button type="button" role="menuitem" onClick={() => { setFolderEditingId(activeFolder.id); setFolderEditingName(activeFolder.name); setFolderActionsOpen(false); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg>Rename folder</button>
+                <button type="button" role="menuitem" className="is-danger" onClick={() => { setFolderPendingRemoval(activeFolder); setFolderActionsOpen(false); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete folder</button>
+              </div></>}
+            </div>}
+          </header>
+        </section>}
+        <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={uploadBook} />
+        {activeFolderId !== 'folders' && <>
         {loading && books.length === 0 && <div className="research-state" role="status">Loading your books…</div>}
         {!loading && books.length === 0 && <div className="research-state"><h2>No PDFs yet</h2><p>Upload a PDF to add your first book.</p></div>}
-        {!loading && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF while this folder is selected, or add an existing book to it.</p></div>}
+        {!loading && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF to add it to this folder.</p></div>}
         <div className="reader-book-grid">{visibleBooks.map(book => <article className="reader-book-card" key={book.id}>
           <button type="button" className="reader-book-open" onClick={() => openBook(book)} disabled={busy}>
-            <span className="reader-book-cover" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 4.5h11a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3v-12Z"/><path d="M8 19.5V7.5a3 3 0 0 1 3-3M10 9h6m-6 3h6m-6 3h4"/></svg></span>
             <span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span>
           </button>
-          <div className="reader-book-folder-row">
-            <div className="reader-book-folder-tags" aria-label="Book folders">{(book.folder_ids || []).map(folderId => folders.find(folder => folder.id === folderId)).filter(Boolean).map(folder => <span className="reader-book-folder-tag" key={folder.id}>{folder.name}</span>)}</div>
-            <button type="button" className="reader-book-folder-action" aria-label={`Add or remove folders for ${book.title}`} title="Organize in folders" onClick={() => openBookFolders(book)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg></button>
+          <div className="reader-book-actions-wrap">
+            <button className="reader-book-more" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} onClick={() => setBookMenuOpenId(current => current === book.id ? '' : book.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+            {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
+              <button type="button" role="menuitem" onClick={() => { openBookFolders(book); setBookMenuOpenId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Organize in folders</button>
+              <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(book); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete book</button>
+            </div></>}
           </div>
-          <button type="button" className="reader-book-delete" aria-label={`Delete ${book.title}`} title={`Delete ${book.title}`} onClick={() => setBookPendingRemoval(book)} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
         </article>)}</div>
-      <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDFs' : 'Upload PDFs'} title={busy ? 'Uploading PDFs' : 'Upload PDFs'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
+        <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDFs' : `Upload PDFs to ${activeFolderName}`} title={busy ? 'Uploading PDFs' : 'Upload PDF'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
+        </>}
       </>}
     </> : <>
       <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}`} ref={readerDocumentRef}>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
             <header className="reader-document-header">
-              <button className="reader-back-button" type="button" onClick={() => { markReaderClosed(); setDocumentHandle(null); setPageText(''); setReaderConversation([]); setAssistantSheetOpen(false); pdfRef.current?.destroy?.(); pdfRef.current = null; onReaderOpenChange?.(false); }} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
+              <button className="reader-back-button" type="button" onClick={closeBookReader} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
               <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput, true); }} aria-label="Go to a page">
                 <label htmlFor="readerPageNumber">Page</label>
