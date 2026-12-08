@@ -233,6 +233,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderDeleting, setFolderDeleting] = useState(false);
   const [selectedId, setSelectedId] = useState('');
   const [bookPendingRemoval, setBookPendingRemoval] = useState(null);
+  const [openingBook, setOpeningBook] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
   const [readerMode, setReaderMode] = useState('pdf');
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
@@ -247,6 +248,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [uploadFileSize, setUploadFileSize] = useState(0);
   const [uploadResult, setUploadResult] = useState('');
   const [error, setError] = useState('');
+  const [readerAssistantError, setReaderAssistantError] = useState('');
   const [question, setQuestion] = useState('');
   const [readerConversation, setReaderConversation] = useState([]);
   const [answerKind, setAnswerKind] = useState('summary');
@@ -266,9 +268,32 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const dictionaryLongPressTimerRef = useRef(null);
   const dictionaryRequestIdRef = useRef(0);
   const bookHashCacheRef = useRef(new Map());
+  const signedBookUrlCacheRef = useRef(new Map());
   const dictionaryAutoScrollUntilRef = useRef(0);
   const restoredReaderForUserRef = useRef('');
   const ignoreReaderClickUntilRef = useRef(0);
+
+  function getSignedBookUrl(book) {
+    const cached = signedBookUrlCacheRef.current.get(book.id);
+    if (cached?.url && cached.expiresAt > Date.now() + 60_000) return Promise.resolve(cached.url);
+    if (cached?.promise) return cached.promise;
+    const promise = supabase.storage.from('user-books').createSignedUrl(book.storage_path, 24 * 60 * 60).then(({ data, error: signedUrlError }) => {
+      if (signedUrlError) throw signedUrlError;
+      const url = data.signedUrl;
+      signedBookUrlCacheRef.current.set(book.id, { url, expiresAt: Date.now() + 23 * 60 * 60 * 1000 });
+      return url;
+    }).catch(error => {
+      signedBookUrlCacheRef.current.delete(book.id);
+      throw error;
+    });
+    signedBookUrlCacheRef.current.set(book.id, { promise });
+    return promise;
+  }
+
+  function prewarmBookUrl(book) {
+    if (!supabase || !authUser) return;
+    getSignedBookUrl(book).catch(() => {});
+  }
 
   useEffect(() => () => {
     pdfRef.current?.destroy?.();
@@ -568,26 +593,28 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const startMode = requestedMode ?? (bookProgress?.readerMode || 'pdf');
     setBusy(true);
     setError('');
+    setReaderAssistantError('');
     setReaderConversation([]);
     setQuestion('');
     setReaderChromeVisible(true);
     setDocumentHandle(null);
     setPageText('');
+    setOpeningBook({ ...book, openingPage: startPage });
+    onReaderOpenChange?.(true);
     try {
-      const { data, error: downloadError } = await supabase.storage.from('user-books').download(book.storage_path);
-      if (downloadError) throw downloadError;
+      const signedUrl = await getSignedBookUrl(book);
       pdfRef.current?.destroy?.();
       pdfRef.current = null;
-      const bytes = new Uint8Array(await data.arrayBuffer());
-      const pdf = await pdfjs.getDocument({ data: bytes }).promise;
+      const pdf = await pdfjs.getDocument({ url: signedUrl, rangeChunkSize: 256 * 1024, disableStream: true, disableAutoFetch: true }).promise;
       pdfRef.current = pdf;
       setDocumentHandle({ pdf, book });
-      onReaderOpenChange?.(true);
       setSelectedId(book.id);
       setReaderMode(startMode === 'text' ? 'text' : 'pdf');
       await readPage(pdf, startPage);
-    } catch (openError) { setError(friendlyError(openError)); }
-    finally { setBusy(false); }
+    } catch (openError) {
+      setError(friendlyError(openError));
+      onReaderOpenChange?.(false);
+    } finally { setOpeningBook(null); setBusy(false); }
   }
 
   useEffect(() => {
@@ -741,6 +768,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setPageText('');
     setReaderConversation([]);
     setAssistantSheetOpen(false);
+    setReaderAssistantError('');
     pdfRef.current?.destroy?.();
     pdfRef.current = null;
     onReaderOpenChange?.(false);
@@ -788,13 +816,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     event.preventDefault();
     if (!authUser) { onRequireLogin?.('Sign in to ask for a page summary or ask questions about your book.'); return; }
     if (mode === 'summary' && !pageText) {
-      setError('This page has no extractable text. It may be a scanned image PDF.');
+      setReaderAssistantError('This page has no extractable text. It may be a scanned image PDF.');
       setAnswerKind('summary');
       setAssistantSheetOpen(true);
       return;
     }
     if (mode === 'question' && !question.trim()) return;
-    setError('');
+    setReaderAssistantError('');
     setAssistantSheetOpen(true);
     setAnswerKind(mode);
     if (mode === 'summary') {
@@ -816,7 +844,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || 'Could not prepare an answer.');
       setReaderConversation(current => [...current, { role: 'assistant', kind: 'answer', text: payload.answer || 'No answer was returned.', page: pageNumber, sources: payload.sources || [] }]);
-    } catch (assistantError) { setError(friendlyError(assistantError)); }
+    } catch (assistantError) { setReaderAssistantError(friendlyError(assistantError)); }
     finally { setAssistantBusy(false); }
   }
 
@@ -1058,11 +1086,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         {!loading && books.length === 0 && <div className="research-state"><h2>No PDFs yet</h2><p>Upload a PDF to add your first book.</p></div>}
         {!loading && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF to add it to this folder.</p></div>}
         <div className="reader-book-grid">{visibleBooks.map(book => <article className={`reader-book-card${bookMenuOpenId === book.id ? ' is-menu-open' : ''}`} key={book.id}>
-          <button type="button" className="reader-book-open" onClick={() => openBook(book)} disabled={busy} aria-label={`Open ${book.title}`}>
+          <button type="button" className="reader-book-open" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy} aria-label={`Open ${book.title}`}>
             <span className="reader-book-art" aria-hidden="true"><svg viewBox="0 0 120 132"><path className="reader-book-pages" d="M23 14h76a9 9 0 0 1 9 9v91H33a10 10 0 0 1-10-10z"/><path className="reader-book-face" d="M12 14h76a9 9 0 0 1 9 9v91H22a10 10 0 0 1-10-10z"/><path className="reader-book-spine" d="M27 16v96"/><path className="reader-book-detail" d="M42 43h34"/></svg></span>
           </button>
           <div className="reader-book-info-row">
-          <button type="button" className="reader-book-title-button" onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span></button>
+          <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span></button>
           <div className="reader-book-actions-wrap">
             <button className="reader-book-more" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} onClick={() => setBookMenuOpenId(current => current === book.id ? '' : book.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
@@ -1127,7 +1155,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             {message.sources?.length > 0 && <div className="reader-chat-sources"><strong>Web sources</strong>{message.sources.map(source => <a key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.title}</a>)}</div>}
           </article>)}
           {assistantBusy && <p className="reader-sheet-loading">{answerKind === 'summary' ? 'Preparing your page summary…' : 'Gemini is preparing an answer…'}</p>}
-          {error && <p className="reader-error" role="alert">{error}</p>}
+          {readerAssistantError && <p className="reader-error" role="alert">{readerAssistantError}</p>}
           {answerKind === 'question' && <p className="reader-privacy-note">The current page text and conversation are sent to Gemini. Related web searches may be used to add context.</p>}
         </div>
       </section>
@@ -1146,6 +1174,27 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           <div className="reader-upload-progress" aria-hidden="true"><span /></div>
           <small className="reader-upload-hint">Keep this page open while the upload finishes.</small>
         </section>
+      </div>,
+      document.body
+    )}
+    {openingBook && !documentHandle && createPortal(
+      <div className="reader-book-opening-screen" role="status" aria-live="polite" aria-busy="true">
+        <header className="reader-book-opening-toolbar">
+          <div><small>My Books</small><strong title={openingBook.title}>{openingBook.title}</strong></div>
+          <span>Page {openingBook.openingPage}</span>
+        </header>
+        <main className="reader-book-opening-stage">
+          <div className="reader-book-opening-status">
+            <span className="reader-upload-spinner" aria-hidden="true" />
+            <strong>Opening your book…</strong>
+            <p>Getting page {openingBook.openingPage} ready…</p>
+            <div className="reader-book-opening-progress" aria-hidden="true"><span /></div>
+          </div>
+        </main>
+        <footer className="reader-book-opening-dock" aria-hidden="true">
+          <button type="button" disabled>Summarize</button>
+          <div><input type="text" placeholder="Ask Gemini about anything…" disabled /><button type="button" disabled aria-label="Ask Gemini">⌕</button></div>
+        </footer>
       </div>,
       document.body
     )}
