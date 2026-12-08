@@ -240,6 +240,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [openingBook, setOpeningBook] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
   const [readerMode, setReaderMode] = useState('pdf');
+  const [readerControlsOpen, setReaderControlsOpen] = useState(false);
+  const [readerControlsInteracted, setReaderControlsInteracted] = useState(false);
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
   const [pageNumber, setPageNumber] = useState(1);
   const pageNumberRef = useRef(1);
@@ -265,6 +267,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
   const readerDocumentRef = useRef(null);
+  const readerControlsRef = useRef(null);
   const readerPageFlipRef = useRef(null);
   const readerSheetContentRef = useRef(null);
   const dictionaryPopoverRef = useRef(null);
@@ -279,6 +282,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const signedBookUrlCacheRef = useRef(new Map());
   const restoredReaderForUserRef = useRef('');
   const ignoreReaderClickUntilRef = useRef(0);
+  const skipChromeToggleForNextClickRef = useRef(false);
 
   const handleInitialPageRendered = useCallback(() => setOpeningBook(null), []);
 
@@ -314,6 +318,28 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       readerSheetContentRef.current.scrollTop = readerSheetContentRef.current.scrollHeight;
     }
   }, [readerConversation, assistantBusy, assistantSheetOpen]);
+
+  useEffect(() => {
+    if (!readerControlsOpen) return undefined;
+    const dismiss = event => {
+      if (event.target.closest?.('.reader-controls-toggle')) return;
+      if (!readerControlsRef.current?.contains(event.target)) {
+        setReaderControlsOpen(false);
+        if (readerDocumentRef.current?.querySelector('.reader-pdf-viewer, .reader-text')?.contains(event.target)) {
+          skipChromeToggleForNextClickRef.current = true;
+        }
+      }
+    };
+    const dismissOnEscape = event => {
+      if (event.key === 'Escape') setReaderControlsOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
+  }, [readerControlsOpen]);
 
   useEffect(() => {
     if (!dictionaryLookup) return undefined;
@@ -704,6 +730,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderConversation([]);
     setQuestion('');
     setReaderChromeVisible(true);
+    setReaderControlsOpen(false);
+    setReaderControlsInteracted(false);
     setDocumentHandle(null);
     setPageText('');
     setOpeningBook({ ...book, openingPage: startPage });
@@ -876,6 +904,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   function closeBookReader() {
     markReaderClosed();
+    setReaderControlsOpen(false);
     setDocumentHandle(null);
     setPageText('');
     setReaderConversation([]);
@@ -961,6 +990,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function toggleReaderChrome() {
+    if (readerControlsOpen) return;
     if (Date.now() < ignoreReaderClickUntilRef.current) return;
     if (window.getSelection?.()?.toString()) return;
     setReaderChromeVisible(visible => !visible);
@@ -1080,6 +1110,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function handleReadableTextClick(event) {
+    if (skipChromeToggleForNextClickRef.current) {
+      skipChromeToggleForNextClickRef.current = false;
+      readerLastTapRef.current = null;
+      return;
+    }
     if (Date.now() < ignoreReaderClickUntilRef.current) return;
     const now = Date.now();
     const previousTap = readerLastTapRef.current;
@@ -1235,25 +1270,26 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <header className="reader-document-header">
               <button className="reader-back-button" type="button" onClick={closeBookReader} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
-              <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput, true); }} aria-label="Go to a page">
+              <button className="reader-controls-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
+            </header>
+            {readerControlsOpen && <section className="reader-controls-panel" id="readerControlsPanel" ref={readerControlsRef} role="dialog" aria-label="Reader controls">
+              <nav className="reader-mode-tabs" aria-label="Reading mode">
+                <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF view</button>
+                <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Readable text</button>
+              </nav>
+              <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput); }} aria-label="Go to a page">
                 <label htmlFor="readerPageNumber">Page</label>
                 <input id="readerPageNumber" type="number" inputMode="numeric" min="1" max={documentHandle.pdf.numPages} value={pageInput} onChange={event => setPageInput(event.target.value)} aria-label="Page number" />
                 <span>of {documentHandle.pdf.numPages}</span>
                 <button type="submit" aria-label="Go to page">Go</button>
               </form>
-            </header>
-            <div className="reader-top-tools">
-              <nav className="reader-mode-tabs" aria-label="Reading mode">
-                <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF view</button>
-                <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Readable text</button>
-              </nav>
-              <div className="reader-pdf-zoom" aria-label="Reader controls">
+              <div className="reader-pdf-zoom" aria-label="Zoom controls">
                 <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.6} onClick={() => setZoom(value => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))}>−</button>
                 <button className="btn" type="button" title="Fit page to width" onClick={() => setZoom(1)}>Fit</button>
                 <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 2.4} onClick={() => setZoom(value => Math.min(2.4, Math.round((value + 0.2) * 10) / 10))}>+</button>
                 <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
               </div>
-            </div>
+            </section>}
           </div>
           {readerMode === 'pdf'
             ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls."><PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} onRendered={handleInitialPageRendered} /></div>
@@ -1304,15 +1340,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     )}
     {openingBook && createPortal(
       <div className="reader-book-opening-screen" role="status" aria-live="polite" aria-busy="true">
-        <header className="reader-book-opening-toolbar">
-          <div><small>My Books</small><strong title={openingBook.title}>{openingBook.title}</strong></div>
-          <span>Page {openingBook.openingPage}</span>
-        </header>
         <main className="reader-book-opening-stage">
           <div className="reader-book-opening-status">
             <span className="reader-upload-spinner" aria-hidden="true" />
             <strong>Opening your book…</strong>
-            <p>Getting page {openingBook.openingPage} ready…</p>
             <div className="reader-book-opening-progress" aria-hidden="true"><span /></div>
           </div>
         </main>
