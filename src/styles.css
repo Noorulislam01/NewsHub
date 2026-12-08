@@ -1172,7 +1172,7 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 @media(prefers-reduced-motion:reduce){.reader-controls-toggle,.reader-controls-toggle svg{transition:none}}
 .reader-more-toggle{transform-origin:center;transition:color .16s ease,border-color .16s ease,background-color .16s ease}
 .reader-more-toggle svg{transition:transform .22s cubic-bezier(.2,.75,.25,1)}
-.reader-more-toggle[aria-expanded="true"] svg{transform:rotate(90deg)}
+.reader-more-toggle[aria-expanded="true"] svg{transform:none}
 .reader-more-toggle[aria-expanded="true"]{color:var(--accent)}
 .reader-book-more[aria-expanded="true"]{transform:none}
 .reader-more-toggle[data-menu-used="true"][aria-expanded="true"]{animation:reader-more-open-pulse .68s cubic-bezier(.2,.75,.25,1) both}
