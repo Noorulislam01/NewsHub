@@ -884,6 +884,28 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setBusy(false);
   }
 
+  async function removeBookFromFolder(book, folderId) {
+    if (!supabase || !authUser || !folderId) return;
+    setBusy(true);
+    setError('');
+    const { error: membershipError } = await supabase.from('user_book_folder_memberships')
+      .delete()
+      .eq('book_id', book.id)
+      .eq('folder_id', folderId)
+      .eq('user_id', authUser.id);
+    if (membershipError) {
+      setError(friendlyError(membershipError));
+      setBookPendingRemoval(null);
+      setBusy(false);
+      return;
+    }
+    setBooks(current => current.map(item => item.id === book.id
+      ? { ...item, folder_ids: (item.folder_ids || []).filter(id => id !== folderId) }
+      : item));
+    setBookPendingRemoval(null);
+    setBusy(false);
+  }
+
   function markReaderClosed() {
     if (!authUser?.id || !documentHandle?.book?.id) return;
     saveReaderProgress(authUser.id, documentHandle.book.id, pageNumber, readerMode, false);
@@ -1242,7 +1264,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <button className="reader-book-more reader-more-toggle" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} data-menu-used={bookMenuInteractedId === book.id} onClick={() => { setBookMenuInteractedId(book.id); setBookMenuOpenId(current => current === book.id ? '' : book.id); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
               <button type="button" role="menuitem" onClick={() => { openBookFolders(book); setBookMenuOpenId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Organize in folders</button>
-              <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(book); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete book</button>
+              <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(activeFolder ? { action: 'remove-folder', book, folderId: activeFolder.id, folderName: activeFolder.name } : { action: 'delete', book }); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{activeFolder ? 'Remove from folder' : 'Delete book'}</button>
             </div></>}
           </div>
           </div>
@@ -1392,12 +1414,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     {bookPendingRemoval && createPortal(
       <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !busy) setBookPendingRemoval(null); }}>
         <section className="auth-dialog account-confirm-dialog library-unsave-confirm book-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby="deleteBookTitle" aria-describedby="deleteBookDescription">
-          <button className="auth-close" type="button" aria-label="Cancel deleting book" onClick={() => !busy && setBookPendingRemoval(null)} disabled={busy}>×</button>
-          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></div><h2 id="deleteBookTitle">Delete this book?</h2></div>
-          <p className="auth-intro" id="deleteBookDescription">Delete “{bookPendingRemoval.title}” and its uploaded PDF? This can’t be undone.</p>
+          <button className="auth-close" type="button" aria-label="Cancel book action" onClick={() => !busy && setBookPendingRemoval(null)} disabled={busy}>×</button>
+          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></div><h2 id="deleteBookTitle">{bookPendingRemoval.action === 'remove-folder' ? 'Remove from folder?' : 'Delete this book?'}</h2></div>
+          <p className="auth-intro" id="deleteBookDescription">{bookPendingRemoval.action === 'remove-folder' ? `Remove “${bookPendingRemoval.book.title}” from “${bookPendingRemoval.folderName}”? The PDF will remain in All Books.` : `Delete “${bookPendingRemoval.book.title}” and its uploaded PDF? This can’t be undone.`}</p>
           <div className="account-confirm-actions">
             <button className="btn" type="button" onClick={() => setBookPendingRemoval(null)} disabled={busy}>Cancel</button>
-            <button className="btn primary" type="button" onClick={() => removeBook(bookPendingRemoval)} disabled={busy}>{busy ? 'Deleting…' : 'Delete'}</button>
+            <button className="btn primary" type="button" onClick={() => bookPendingRemoval.action === 'remove-folder' ? removeBookFromFolder(bookPendingRemoval.book, bookPendingRemoval.folderId) : removeBook(bookPendingRemoval.book)} disabled={busy}>{busy ? (bookPendingRemoval.action === 'remove-folder' ? 'Removing…' : 'Deleting…') : (bookPendingRemoval.action === 'remove-folder' ? 'Remove' : 'Delete')}</button>
           </div>
         </section>
       </div>,
