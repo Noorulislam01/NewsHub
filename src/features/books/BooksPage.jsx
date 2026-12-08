@@ -271,6 +271,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const readerTouchStartRef = useRef(null);
   const readerLastTapRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
+  const dictionarySelectionTimerRef = useRef(null);
+  const dictionaryPointerSelectionRef = useRef(null);
+  const dictionaryPointerSelectionChangedRef = useRef(false);
   const dictionaryRequestIdRef = useRef(0);
   const bookHashCacheRef = useRef(new Map());
   const signedBookUrlCacheRef = useRef(new Map());
@@ -317,27 +320,109 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (!dictionaryLookup) return undefined;
     const dismiss = event => {
       if (event.type === 'keydown' && event.key === 'Escape') {
-        setDictionaryLookup(null);
+        closeReaderDictionary();
         return;
       }
-      if (event.type === 'pointerdown' && dictionaryPopoverRef.current?.contains(event.target)) return;
+      if (event.type === 'pointerdown') {
+        if (dictionaryPopoverRef.current?.contains(event.target)) {
+          dictionaryPointerSelectionRef.current = null;
+          return;
+        }
+        dictionaryPointerSelectionRef.current = window.getSelection?.()?.toString().trim() || '';
+        dictionaryPointerSelectionChangedRef.current = false;
+        return;
+      }
+      if (event.type === 'pointerup') {
+        if (dictionaryPointerSelectionRef.current === null) return;
+        const currentSelection = window.getSelection?.()?.toString().trim() || '';
+        const selectionChanged = dictionaryPointerSelectionChangedRef.current || currentSelection !== dictionaryPointerSelectionRef.current;
+        dictionaryPointerSelectionRef.current = null;
+        dictionaryPointerSelectionChangedRef.current = false;
+        if (selectionChanged) {
+          const currentRange = window.getSelection?.()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
+          const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
+          if (currentSelection && currentRange && textSurface?.contains(currentRange.commonAncestorContainer)) {
+            ignoreReaderClickUntilRef.current = Date.now() + 500;
+            return;
+          }
+          closeReaderDictionary();
+          return;
+        }
+        if (readerDocumentRef.current?.querySelector('.reader-pdf-viewer, .reader-text')?.contains(event.target)) {
+          ignoreReaderClickUntilRef.current = Date.now() + 500;
+        }
+        closeReaderDictionary();
+        return;
+      }
+      if (event.type === 'pointercancel') {
+        const selection = window.getSelection?.();
+        const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const selectedText = selection?.toString().trim();
+        const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
+        dictionaryPointerSelectionRef.current = null;
+        if (selectedText && selectedRange && textSurface?.contains(selectedRange.commonAncestorContainer)) {
+          // Mobile browsers may cancel the original pointer when long-press
+          // enters native text selection. Keep the lookup open so its handles
+          // can be adjusted without requiring another gesture.
+          ignoreReaderClickUntilRef.current = Date.now() + 500;
+          return;
+        }
+        dictionaryPointerSelectionChangedRef.current = false;
+        closeReaderDictionary();
+        return;
+      }
+      if (event.type === 'scroll' && dictionaryPointerSelectionRef.current !== null && dictionaryPointerSelectionChangedRef.current) return;
       if (event.type === 'scroll' && dictionaryPopoverRef.current?.contains(event.target)) return;
       if (event.type === 'scroll' && Date.now() < dictionaryAutoScrollUntilRef.current) return;
-      if (event.type === 'scroll' || event.type === 'resize' || event.type === 'pointerdown') setDictionaryLookup(null);
+      if (event.type === 'scroll' || event.type === 'resize') closeReaderDictionary();
     };
     document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('pointerup', dismiss);
+    document.addEventListener('pointercancel', dismiss);
     document.addEventListener('keydown', dismiss);
     document.addEventListener('scroll', dismiss, true);
     window.addEventListener('resize', dismiss);
     return () => {
       document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('pointerup', dismiss);
+      document.removeEventListener('pointercancel', dismiss);
       document.removeEventListener('keydown', dismiss);
       document.removeEventListener('scroll', dismiss, true);
       window.removeEventListener('resize', dismiss);
     };
   }, [dictionaryLookup]);
 
-  useEffect(() => () => window.clearTimeout(dictionaryLongPressTimerRef.current), []);
+  useEffect(() => {
+    const updateForSelection = () => {
+      const selection = window.getSelection?.();
+      const selectedText = selection?.toString().trim();
+      const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
+      if (dictionaryPointerSelectionRef.current !== null && selectedText !== dictionaryPointerSelectionRef.current) {
+        dictionaryPointerSelectionChangedRef.current = true;
+      }
+      if (!selectedText || selectedText.length > 60 || !selectedRange || !textSurface?.contains(selectedRange.commonAncestorContainer)) return;
+      if (selectedText.toLocaleLowerCase() === dictionaryLookup?.word.toLocaleLowerCase()) return;
+      window.clearTimeout(dictionarySelectionTimerRef.current);
+      dictionarySelectionTimerRef.current = window.setTimeout(() => {
+        const currentSelection = window.getSelection?.();
+        const currentText = currentSelection?.toString().trim();
+        const currentRange = currentSelection?.rangeCount ? currentSelection.getRangeAt(0) : null;
+        if (!currentText || !currentRange || !textSurface.contains(currentRange.commonAncestorContainer)) return;
+        showWordDefinition(currentText, currentRange.getBoundingClientRect());
+      }, 180);
+    };
+    document.addEventListener('selectionchange', updateForSelection);
+    return () => {
+      document.removeEventListener('selectionchange', updateForSelection);
+      window.clearTimeout(dictionarySelectionTimerRef.current);
+    };
+  }, [dictionaryLookup, documentHandle]);
+
+  useEffect(() => () => {
+    window.clearTimeout(dictionaryLongPressTimerRef.current);
+    window.clearTimeout(dictionarySelectionTimerRef.current);
+  }, []);
 
   useEffect(() => {
     const updateFullscreen = () => setIsFullscreen(document.fullscreenElement === readerDocumentRef.current);
@@ -975,6 +1060,18 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     }
   }
 
+  function closeReaderDictionary() {
+    dictionaryRequestIdRef.current += 1;
+    window.clearTimeout(dictionarySelectionTimerRef.current);
+    const selection = window.getSelection?.();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
+    if (range && textSurface?.contains(range.commonAncestorContainer)) selection.removeAllRanges();
+    dictionaryPointerSelectionRef.current = null;
+    dictionaryPointerSelectionChangedRef.current = false;
+    setDictionaryLookup(null);
+  }
+
   function handleReadableTextClick(event) {
     if (Date.now() < ignoreReaderClickUntilRef.current) return;
     const now = Date.now();
@@ -1182,7 +1279,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       </section>
     </div>}
     {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
-      <header><div><h2>{dictionaryLookup.word}</h2>{dictionaryLookup.phonetic && <span>{dictionaryLookup.phonetic}</span>}</div><button type="button" aria-label="Close definition" onClick={() => setDictionaryLookup(null)}>×</button></header>
+      <header><div><h2>{dictionaryLookup.word}</h2>{dictionaryLookup.phonetic && <span>{dictionaryLookup.phonetic}</span>}</div><button type="button" aria-label="Close definition" onClick={closeReaderDictionary}>×</button></header>
       {dictionaryLookup.loading ? <p role="status">Looking up definition…</p> : dictionaryLookup.error ? <p role="status">{dictionaryLookup.error}</p> : <ol>{dictionaryLookup.definitions?.map((definition, index) => <li key={`${definition.partOfSpeech}-${index}`}><span>{definition.partOfSpeech}</span><p>{definition.definition}</p>{definition.example && <blockquote>“{definition.example}”</blockquote>}</li>)}</ol>}
     </aside>}
     {uploadStatus && createPortal(
