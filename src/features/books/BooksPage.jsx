@@ -1136,8 +1136,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <div className="reader-action-dock-inner">
-            <button className="btn reader-summary-button" type="button" onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
+              <button className="reader-summary-inline" type="button" onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
               <input value={question} onChange={event => setQuestion(event.target.value)} placeholder="Ask Gemini about anything…" aria-label="Ask Gemini a question" />
               <button className="btn primary reader-question-submit" type="submit" aria-label={assistantBusy && answerKind === 'question' ? 'Gemini is thinking' : 'Ask Gemini'} title="Ask Gemini" disabled={assistantBusy || !question.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg></button>
             </form>
