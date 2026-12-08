@@ -254,6 +254,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [error, setError] = useState('');
   const [readerAssistantError, setReaderAssistantError] = useState('');
   const [question, setQuestion] = useState('');
+  const [readerQuestionFocused, setReaderQuestionFocused] = useState(false);
   const [readerConversation, setReaderConversation] = useState([]);
   const [answerKind, setAnswerKind] = useState('summary');
   const [assistantBusy, setAssistantBusy] = useState(false);
@@ -351,21 +352,30 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const dock = layout?.querySelector('.reader-action-dock');
     if (!layout || !toolbar || !dock) return undefined;
     const updateReaderInsets = () => {
-      layout.style.setProperty('--reader-toolbar-height', `${readerChromeVisible ? toolbar.getBoundingClientRect().height : 0}px`);
+      const keyboardReaderMode = readerQuestionFocused && window.matchMedia('(max-width: 760px)').matches;
+      layout.style.setProperty('--reader-toolbar-height', `${readerChromeVisible && !keyboardReaderMode ? toolbar.getBoundingClientRect().height : 0}px`);
       layout.style.setProperty('--reader-dock-height', `${dock.getBoundingClientRect().height}px`);
+      const viewport = window.visualViewport;
+      const viewportHeight = viewport?.height ?? window.innerHeight;
+      layout.style.setProperty('--reader-viewport-height', `${viewportHeight}px`);
+      layout.style.setProperty('--reader-keyboard-inset', `${keyboardReaderMode ? Math.max(0, window.innerHeight - viewportHeight) : 0}px`);
     };
     updateReaderInsets();
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateReaderInsets) : null;
     observer?.observe(toolbar);
     observer?.observe(dock);
     window.addEventListener('resize', updateReaderInsets);
+    window.visualViewport?.addEventListener('resize', updateReaderInsets);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', updateReaderInsets);
+      window.visualViewport?.removeEventListener('resize', updateReaderInsets);
       layout.style.removeProperty('--reader-toolbar-height');
       layout.style.removeProperty('--reader-dock-height');
+      layout.style.removeProperty('--reader-viewport-height');
+      layout.style.removeProperty('--reader-keyboard-inset');
     };
-  }, [documentHandle, readerChromeVisible]);
+  }, [documentHandle, readerChromeVisible, readerQuestionFocused]);
 
   const loadBooks = useCallback(async () => {
     if (!supabase || !authUser) { setBooks([]); setFolders([]); return; }
@@ -1115,7 +1125,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </>}
       </>}
     </> : <>
-      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}`} ref={readerDocumentRef}>
+      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}`} ref={readerDocumentRef}>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
             <header className="reader-document-header">
@@ -1149,7 +1159,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           <div className="reader-action-dock-inner">
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
               <button className="reader-summary-inline" type="button" onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
-              <input value={question} onChange={event => setQuestion(event.target.value)} placeholder="Ask Gemini about anything…" aria-label="Ask Gemini a question" />
+              <input value={question} onChange={event => setQuestion(event.target.value)} onFocus={() => setReaderQuestionFocused(true)} onBlur={() => setReaderQuestionFocused(false)} placeholder="Ask Gemini about anything…" aria-label="Ask Gemini a question" />
               <button className="btn primary reader-question-submit" type="submit" aria-label={assistantBusy && answerKind === 'question' ? 'Gemini is thinking' : 'Ask Gemini'} title="Ask Gemini" disabled={assistantBusy || !question.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg></button>
             </form>
           </div>

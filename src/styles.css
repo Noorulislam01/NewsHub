@@ -1117,3 +1117,20 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-action-dock .reader-question-form .reader-summary-inline:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 8%,transparent)}
 .reader-action-dock .reader-question-form .reader-summary-inline:disabled{opacity:.55;cursor:wait}
 @media(max-width:520px){.reader-action-dock .reader-question-form .reader-summary-inline{min-height:38px;padding:0 8px;font-size:.72rem}.reader-action-dock .reader-question-form input{padding-right:6px;padding-left:8px;font-size:.76rem}}
+
+/* Resize the mobile reader around the virtual keyboard so the page remains
+   readable and scrollable above the fixed Gemini dock. */
+.reader-open-layout{--reader-viewport-height:100dvh;--reader-keyboard-inset:0px}
+.reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-toolbar-height) - var(--reader-dock-height));-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain}
+.reader-open-layout.reader-chrome-hidden .reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height))}
+.reader-action-dock{bottom:var(--reader-keyboard-inset,0px)}
+@media(max-width:760px){.reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y pinch-zoom}.reader-action-dock .reader-question-form input{font-size:16px}.reader-open-layout.reader-keyboard-open{--reader-toolbar-height:0px}.reader-open-layout.reader-keyboard-open .reader-sticky-toolbar{position:fixed;top:0;right:0;left:0;transform:translateY(-110%);visibility:hidden;opacity:0;pointer-events:none}.reader-open-layout.reader-keyboard-open .reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height))}.reader-open-layout.reader-keyboard-open .reader-document-full .reader-text{min-height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height) - 24px);margin:12px auto 24px}}
+main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:0;overflow:hidden;flex:1 1 0;padding:0}
+.reader-open-layout{height:var(--reader-viewport-height,100dvh);min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.reader-document-full{min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}
+.reader-sticky-toolbar{flex:none}
+.reader-pdf-viewer{min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}
+.reader-pdf-stage{min-height:0;flex:1}
+.reader-document-full .reader-text{width:100%;height:0;min-height:0;max-height:none;flex:1;overflow:auto;overscroll-behavior:contain;margin:0;padding:clamp(16px,4vw,48px);scrollbar-width:none;-ms-overflow-style:none}
+.reader-document-full .reader-text::-webkit-scrollbar{display:none;width:0;height:0}
+@media(max-width:760px){.reader-document-full .reader-text{width:100%;height:0;min-height:0;flex:1;margin:0;padding:18px 16px;overflow:auto}.reader-open-layout.reader-keyboard-open .reader-document-full .reader-text{height:0;min-height:0;margin:0;padding:12px 16px}}
