@@ -255,7 +255,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
   const [pageNumber, setPageNumber] = useState(1);
   const pageNumberRef = useRef(1);
-  const [pageInput, setPageInput] = useState('1');
+  const [scrubPage, setScrubPage] = useState(1);
+  const scrubRafRef = useRef(0);
+  const scrubTextTimerRef = useRef(0);
+  const scrubLiveRef = useRef(1);
   const [pageText, setPageText] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -321,6 +324,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   useEffect(() => () => {
     pdfRef.current?.destroy?.();
     readerPageFlipRef.current?.cancel?.();
+    if (scrubRafRef.current) window.cancelAnimationFrame(scrubRafRef.current);
+    window.clearTimeout(scrubTextTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -727,7 +732,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     pageNumberRef.current = targetPage;
     if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode, pdfTone);
     setPageNumber(targetPage);
-    setPageInput(String(targetPage));
+    setScrubPage(targetPage);
     setPageText('');
     setError('');
     try {
@@ -737,6 +742,27 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setPageText(text.slice(0, MAX_PAGE_TEXT));
     } catch (readError) { setError(friendlyError(readError)); }
   }, [animatePageFlip, readerMode, pdfTone]);
+
+  // Live scrub feedback: update the page number + PDF canvas immediately so the
+  // page indicator and the page itself change in real time while dragging, while
+  // the heavier page-text extraction is debounced until the drag pauses.
+  const scrubToPage = useCallback((value) => {
+    const pdf = documentHandle?.pdf;
+    if (!pdf) return;
+    const target = Math.max(1, Math.min(pdf.numPages, Math.trunc(Number(value) || 1)));
+    scrubLiveRef.current = target;
+    setScrubPage(target);
+    if (!scrubRafRef.current) {
+      scrubRafRef.current = window.requestAnimationFrame(() => {
+        scrubRafRef.current = 0;
+        const live = scrubLiveRef.current;
+        pageNumberRef.current = live;
+        setPageNumber(live);
+      });
+    }
+    window.clearTimeout(scrubTextTimerRef.current);
+    scrubTextTimerRef.current = window.setTimeout(() => { readPage(pdf, scrubLiveRef.current); }, 140);
+  }, [documentHandle, readPage]);
 
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
@@ -1304,21 +1330,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </header>
             {readerControlsOpen && <section className="reader-controls-panel" id="readerControlsPanel" ref={readerControlsRef} role="dialog" aria-label="Reader controls">
               <nav className="reader-mode-tabs" aria-label="Reading mode">
-                <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF view</button>
+                <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF mode</button>
                 <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Reading Mode</button>
               </nav>
-              <form className="reader-page-jump" onSubmit={event => { event.preventDefault(); readPage(documentHandle.pdf, pageInput); }} aria-label="Go to a page">
-                <label htmlFor="readerPageNumber">Page</label>
-                <input id="readerPageNumber" type="number" inputMode="numeric" min="1" max={documentHandle.pdf.numPages} value={pageInput} onChange={event => setPageInput(event.target.value)} aria-label="Page number" />
-                <span>of {documentHandle.pdf.numPages}</span>
-                <button type="submit" aria-label="Go to page">Go</button>
-              </form>
-              <div className="reader-pdf-zoom" aria-label="Zoom controls">
-                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.6} onClick={() => setZoom(value => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))}>−</button>
-                <button className="btn" type="button" title="Fit page to width" onClick={() => setZoom(1)}>Fit</button>
-                <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 2.4} onClick={() => setZoom(value => Math.min(2.4, Math.round((value + 0.2) * 10) / 10))}>+</button>
-                <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
-              </div>
               <div className="reader-pdf-tone-picker" role="group" aria-label="Page color">
                 <span>Page color</span>
                 <div>
@@ -1329,6 +1343,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                   ].map(([tone, label, swatch]) => <button key={tone} type="button" className={pdfTone === tone ? 'is-active' : ''} aria-pressed={pdfTone === tone} onClick={() => setPdfTone(tone)}><i style={{ backgroundColor: swatch }} aria-hidden="true" />{label}</button>)}
                 </div>
               </div>
+              <div className="reader-pdf-zoom" aria-label="Zoom controls">
+                <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
+                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.6} onClick={() => setZoom(value => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))}>−</button>
+                <button className="btn" type="button" title="Fit page to width" onClick={() => setZoom(1)}>Fit</button>
+                <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 2.4} onClick={() => setZoom(value => Math.min(2.4, Math.round((value + 0.2) * 10) / 10))}>+</button>
+              </div>
             </section>}
           </div>
           {readerMode === 'pdf'
@@ -1336,6 +1356,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             : <div className="reader-text" role="region" tabIndex={0} style={{ fontSize: `${1.08 * zoom}rem`, ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{pageText || 'No selectable text was found on this page. Scanned image PDFs are not readable as text yet.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
+          <input className="reader-page-scrubber" type="range" min="1" max={documentHandle.pdf.numPages} step="1" value={scrubPage} onChange={event => scrubToPage(event.target.value)} onPointerUp={() => { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); }} onKeyUp={event => { if (event.key.startsWith('Arrow') || event.key.startsWith('Page') || event.key === 'Home' || event.key === 'End') { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); } }} aria-label="Page slider" aria-valuetext={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} title={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} />
           <div className="reader-action-dock-inner">
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
               <button className="reader-summary-inline" type="button" onMouseDown={event => event.preventDefault()} onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>

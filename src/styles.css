@@ -738,6 +738,18 @@ body.filters-open{overflow:hidden}
 .book-reader-open{padding-bottom:calc(120px + env(safe-area-inset-bottom,0px))}
 .reader-action-dock{position:fixed;inset:auto 0 0;z-index:250;padding:10px 16px calc(9px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line);background:color-mix(in srgb,var(--surface) 97%,transparent);backdrop-filter:blur(16px);box-shadow:0 -6px 24px rgba(0,0,0,.12)}
 .reader-action-dock-inner{width:min(100%,980px);margin:0 auto;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+/* Horizontal page scrubber above the Ask dock (works in PDF and Reading Mode). */
+.reader-page-scrubber{display:block;width:min(100%,980px);height:16px;margin:0 auto 6px;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer}
+.reader-page-scrubber:focus{outline:none}
+.reader-page-scrubber::-webkit-slider-runnable-track{height:4px;border-radius:999px;background:var(--chip)}
+.reader-page-scrubber::-moz-range-track{height:4px;border-radius:999px;background:var(--chip)}
+.reader-page-scrubber::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:16px;height:16px;margin-top:-6px;border:2px solid var(--surface);border-radius:50%;background:var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.28)}
+.reader-page-scrubber::-moz-range-thumb{width:14px;height:14px;border:2px solid var(--surface);border-radius:50%;background:var(--accent)}
+.reader-page-scrubber:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 40%,transparent)}
+.reader-page-scrubber:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 40%,transparent)}
+@media(max-width:520px){.reader-page-scrubber{height:14px;margin-bottom:5px}}
+/* Hide the page scrubber together with the reader header when the chrome is hidden. */
+.reader-open-layout.reader-chrome-hidden .reader-page-scrubber{display:none}
 .reader-action-dock-inner>.btn{min-height:48px;white-space:nowrap}
 .reader-action-dock .reader-question-form{min-width:0}
 .reader-action-dock .reader-question-form input{min-height:48px}
@@ -864,18 +876,10 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-chat-message.is-user>header,.reader-chat-message.is-user>p{width:fit-content;max-width:min(90%,780px)}
 .reader-chat-message.is-user>p{text-align:right}
 .reader-chat-message.is-assistant>p{max-width:100%}
-.reader-page-jump{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:0;padding:5px 7px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--mute);font:600 .76rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap}
-.reader-page-jump label{color:var(--mute)}
-.reader-page-jump input{width:48px;min-width:0;padding:5px 2px;border:0;border-radius:5px;background:transparent;color:var(--ink);font:700 .78rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center;outline:none}
-.reader-page-jump input:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 40%,transparent)}
-.reader-page-jump input::-webkit-inner-spin-button,.reader-page-jump input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
-.reader-page-jump input[type=number]{appearance:textfield;-moz-appearance:textfield}
-.reader-page-jump button{min-height:28px;padding:4px 9px;border:0;border-radius:999px;background:var(--chip);color:var(--ink);font:650 .72rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
-.reader-page-jump button:hover{background:var(--accent);color:var(--accent-ink,var(--bg))}
 .reader-action-dock .reader-question-form .reader-question-submit{width:40px;height:40px;min-width:40px;min-height:40px;flex:0 0 40px;padding:0;border-radius:50%;font-size:0}
 .reader-action-dock .reader-question-form button.reader-question-submit{width:40px!important;height:40px!important;min-width:40px!important;max-width:40px!important;min-height:40px!important;max-height:40px!important;aspect-ratio:1;flex:0 0 40px!important;align-self:center;padding:0!important;border:1px solid var(--line)!important;border-radius:50%!important;background:var(--chip)!important;color:var(--accent)!important}
 @media(max-width:760px){.reader-book-grid{grid-template-columns:1fr}}
-@media(max-width:420px){.reader-document-header{grid-template-columns:36px minmax(0,1fr) auto;column-gap:7px;row-gap:0}.reader-back-button{grid-row:1;grid-column:1}.reader-document-title{grid-row:1;grid-column:2}.reader-page-jump{grid-row:1;grid-column:3;gap:3px;padding:4px 6px}.reader-page-jump label,.reader-page-jump button{display:none}.reader-page-jump input{width:36px;padding:4px 0;font-size:.7rem}.reader-page-jump span{font-size:.66rem}.reader-document-title h1{font-size:.86rem}.reader-action-dock .reader-question-form .reader-question-submit,.reader-action-dock .reader-question-form button.reader-question-submit{width:38px!important;height:38px!important;min-width:38px!important;max-width:38px!important;min-height:38px!important;max-height:38px!important;flex:0 0 38px!important;border-radius:50%!important;padding:0!important}}
+@media(max-width:420px){.reader-document-header{grid-template-columns:36px minmax(0,1fr) auto;column-gap:7px;row-gap:0}.reader-back-button{grid-row:1;grid-column:1}.reader-document-title{grid-row:1;grid-column:2}.reader-document-title h1{font-size:.86rem}.reader-action-dock .reader-question-form .reader-question-submit,.reader-action-dock .reader-question-form button.reader-question-submit{width:38px!important;height:38px!important;min-width:38px!important;max-width:38px!important;min-height:38px!important;max-height:38px!important;flex:0 0 38px!important;border-radius:50%!important;padding:0!important}}
 .reader-sticky-toolbar,.reader-action-dock{transition:transform .22s ease,opacity .22s ease}
 .reader-open-layout.reader-chrome-hidden{--reader-toolbar-height:0px}
 .reader-open-layout.reader-chrome-hidden .reader-sticky-toolbar{position:fixed;top:0;right:0;left:0;transform:translateY(-110%);opacity:0;pointer-events:none}
@@ -1144,7 +1148,6 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-controls-panel{position:absolute;top:calc(100% + 6px);right:clamp(10px,2vw,26px);z-index:60;display:grid;gap:12px;width:min(360px,calc(100vw - 24px));max-height:calc(100dvh - 140px - env(safe-area-inset-top,0px));overflow:auto;padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 16px 42px rgba(0,0,0,.32)}
 .reader-controls-panel .reader-mode-tabs{display:flex;gap:8px;margin:0;padding:0;border:0}
 .reader-controls-panel .reader-mode-tabs button{flex:1;min-height:40px;padding:8px 10px}
-.reader-controls-panel .reader-page-jump{display:flex;justify-content:space-between;width:100%;grid-row:auto;grid-column:auto;justify-self:stretch}
 .reader-controls-panel .reader-pdf-zoom{display:flex;justify-content:space-between;gap:7px}
 .reader-controls-panel .reader-pdf-zoom .btn{min-width:40px;min-height:38px;padding:6px 10px}
 .reader-controls-panel .reader-pdf-zoom .reader-fullscreen{flex:1}
@@ -1157,7 +1160,6 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-pdf-tone-picker button.is-active{border-color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 36%,transparent)}
 .reader-pdf-tone-picker button i{width:14px;height:14px;flex:none;border:1px solid color-mix(in srgb,var(--ink) 28%,transparent);border-radius:50%}
 @media(max-width:760px){.reader-controls-panel{right:10px;width:min(360px,calc(100vw - 20px));max-height:calc(100dvh - 120px - env(safe-area-inset-top,0px));padding:12px}.reader-controls-panel .reader-mode-tabs{gap:6px}.reader-controls-panel .reader-mode-tabs button{padding-inline:7px;font-size:.78rem}}
-@media(max-width:420px){.reader-controls-panel .reader-page-jump label,.reader-controls-panel .reader-page-jump button{display:inline-flex}.reader-controls-panel .reader-page-jump input{width:48px;padding:5px 2px;font-size:.78rem}.reader-controls-panel .reader-page-jump span{font-size:.72rem}}
 .reader-document-header{gap:12px}
 .reader-back-button,.reader-controls-toggle{width:42px;min-width:42px;height:42px;min-height:42px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink)}
 .reader-back-button{justify-content:center;gap:0}
@@ -1168,15 +1170,6 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-document-title h1{font-size:clamp(1.12rem,1.8vw,1.34rem);line-height:1.25;letter-spacing:-.02em}
 @media(max-width:760px){.reader-document-header{gap:10px}.reader-back-button,.reader-controls-toggle{width:42px;min-width:42px;height:42px;min-height:42px}.reader-document-title h1{font-size:1.06rem}}
 @media(max-width:420px){.reader-document-header{grid-template-columns:42px minmax(0,1fr) 42px;column-gap:8px;row-gap:0}.reader-back-button{grid-row:1;grid-column:1}.reader-document-title{grid-row:1;grid-column:2}.reader-document-title h1{font-size:1.02rem}.reader-controls-toggle{grid-row:1;grid-column:3}}
-.reader-controls-panel .reader-page-jump{display:grid;grid-template-columns:auto minmax(52px,1fr) auto auto;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--line);border-radius:12px;background:var(--bg);font-size:.8rem}
-.reader-controls-panel .reader-page-jump label{color:var(--mute);font-size:.78rem;font-weight:650}
-.reader-controls-panel .reader-page-jump input{width:100%;min-width:52px;min-height:38px;padding:7px 9px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);font:700 .88rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center}
-.reader-controls-panel .reader-page-jump input:focus{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:1px}
-.reader-controls-panel .reader-page-jump span{color:var(--mute);font-size:.78rem}
-.reader-controls-panel .reader-page-jump button{min-height:38px;padding:0 14px;border:0;border-radius:9px;background:var(--accent);color:var(--accent-ink,var(--bg));font:700 .82rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
-.reader-controls-panel .reader-page-jump button:hover{filter:brightness(1.05)}
-@media(max-width:420px){.reader-controls-panel .reader-page-jump{gap:6px;padding:8px}.reader-controls-panel .reader-page-jump label{display:block}.reader-controls-panel .reader-page-jump input{width:100%;padding-inline:5px}.reader-controls-panel .reader-page-jump span{font-size:.72rem}.reader-controls-panel .reader-page-jump button{display:inline-flex;padding:0 10px}}
-.reader-controls-panel .reader-page-jump button{display:flex;align-items:center;justify-content:center;align-self:stretch;line-height:1;text-align:center}
 .reader-controls-toggle{transition:transform .2s cubic-bezier(.2,.75,.25,1),background-color .18s ease,border-color .18s ease,color .18s ease,box-shadow .18s ease}
 .reader-controls-toggle{-webkit-tap-highlight-color:transparent;appearance:none;outline:none;box-shadow:none}
 .reader-controls-toggle svg{transition:transform .22s cubic-bezier(.2,.75,.25,1)}
