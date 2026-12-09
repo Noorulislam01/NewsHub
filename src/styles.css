@@ -1257,3 +1257,8 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-text .reader-block-heading:first-child,.reader-text .reader-block-subheading:first-child{margin-top:0}
 .reader-text .reader-block-pagenumber{margin:1.3em 0;font-size:.76em;font-weight:500;letter-spacing:.08em;text-align:center;opacity:.7}
 .reader-text .reader-block-pagenumber:first-child{margin-top:0}
+/* The floating PDF/Reading-mode switch floats a little above the ask dock, so while the
+   page-summary / Ask Gemini sheet is open it would rise up and sit over the result text.
+   Fade it away with the rest of the chrome until the sheet is closed; the dock itself stays
+   put so the summarize button and the ask field remain usable. */
+.reader-open-layout.reader-sheet-open .reader-mode-toggle{opacity:0;pointer-events:none;transform:translateY(10px) scale(.96)}

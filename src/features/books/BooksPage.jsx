@@ -2084,7 +2084,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </>}
       </>}
     </> : <>
-      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}${readerControlsOpen ? ' reader-controls-open' : ''}`} ref={readerDocumentRef}>
+      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}${readerControlsOpen ? ' reader-controls-open' : ''}${assistantSheetOpen ? ' reader-sheet-open' : ''}`} ref={readerDocumentRef}>
         <span className="reader-page-indicator" aria-live="polite" aria-label={`Page ${pageNumber} of ${documentHandle.pdf.numPages}`}>{pageNumber} / {documentHandle.pdf.numPages}</span>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
