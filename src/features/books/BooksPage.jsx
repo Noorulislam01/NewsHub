@@ -12,6 +12,8 @@ const MAX_PAGE_TEXT = 14000;
 const OCR_MIN_TEXT_CHARS = 16;
 export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
+const PINNED_FOLDERS_STORAGE_KEY = 'onh_book_pinned_folders_v1';
+const MAX_PINNED_FOLDERS = 2;
 const dictionaryCache = new Map();
 
 function readStoredReaderProgress() {
@@ -63,6 +65,28 @@ function saveReaderPrefs(userId, prefs) {
     window.localStorage.setItem(READER_PREFS_STORAGE_KEY, JSON.stringify({ userId, ...prefs }));
   } catch {
     // Appearance preferences are cosmetic; ignore storage failures.
+  }
+}
+
+// Pinned folders float to the top of the folder grid, right after "All Books".
+// The order within the pinned group follows the order they were pinned in.
+function readStoredPinnedFolders(userId) {
+  if (!userId) return [];
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(PINNED_FOLDERS_STORAGE_KEY) || 'null');
+    if (!stored || stored.userId !== userId || !Array.isArray(stored.folderIds)) return [];
+    return stored.folderIds.filter(folderId => typeof folderId === 'string').slice(0, MAX_PINNED_FOLDERS);
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredPinnedFolders(userId, folderIds) {
+  if (!userId) return;
+  try {
+    window.localStorage.setItem(PINNED_FOLDERS_STORAGE_KEY, JSON.stringify({ userId, folderIds }));
+  } catch {
+    // Pinned order is a cosmetic preference; ignore storage failures.
   }
 }
 
@@ -701,6 +725,7 @@ function BookCoverThumbnail({ book, resolveUrl }) {
 export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange }) {
   const [books, setBooks] = useState([]);
   const [folders, setFolders] = useState([]);
+  const [pinnedFolderIds, setPinnedFolderIds] = useState([]);
   const [activeFolderId, setActiveFolderId] = useState('folders');
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const [folderDialogBook, setFolderDialogBook] = useState(null);
@@ -712,6 +737,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderEditingId, setFolderEditingId] = useState('');
   const [folderActionsOpen, setFolderActionsOpen] = useState(false);
   const [folderMenuInteracted, setFolderMenuInteracted] = useState(false);
+  const [folderMenuId, setFolderMenuId] = useState('');
+  const [folderMenuPosition, setFolderMenuPosition] = useState({ left: 0, top: 0 });
+  const [folderRenaming, setFolderRenaming] = useState(null);
   const [bookMenuOpenId, setBookMenuOpenId] = useState('');
   const [bookMenuInteractedId, setBookMenuInteractedId] = useState('');
   const [bookPendingRename, setBookPendingRename] = useState(null);
@@ -1073,6 +1101,97 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   useEffect(() => { loadBooks(); }, [loadBooks]);
   useEffect(() => { setActiveFolderId('folders'); }, [authUser?.id]);
+  useEffect(() => { setPinnedFolderIds(readStoredPinnedFolders(authUser?.id)); }, [authUser?.id]);
+  useEffect(() => { if (activeFolderId !== 'folders') setFolderMenuId(''); }, [activeFolderId]);
+  useEffect(() => {
+    if (!folderMenuId) return undefined;
+    const closeMenu = () => setFolderMenuId('');
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('scroll', closeMenu, true);
+    return () => {
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('scroll', closeMenu, true);
+    };
+  }, [folderMenuId]);
+
+  function toggleFolderPin(folderId) {
+    setPinnedFolderIds(current => {
+      if (current.includes(folderId)) {
+        const next = current.filter(id => id !== folderId);
+        saveStoredPinnedFolders(authUser?.id, next);
+        return next;
+      }
+      if (current.length >= MAX_PINNED_FOLDERS) return current;
+      const next = [...current, folderId];
+      saveStoredPinnedFolders(authUser?.id, next);
+      return next;
+    });
+  }
+
+  // Folder options are revealed by long-pressing a card (or right-clicking on desktop),
+  // so no per-folder control clutters the grid.
+  const folderLongPressTimerRef = useRef(0);
+  const folderLongPressStartRef = useRef(null);
+  const folderLongPressAtRef = useRef(0);
+
+  function cancelFolderLongPress() {
+    window.clearTimeout(folderLongPressTimerRef.current);
+    folderLongPressTimerRef.current = 0;
+    folderLongPressStartRef.current = null;
+  }
+
+  // Anchor the menu to the card but clamp it inside the window so it is never clipped
+  // by the screen edges, and flip it above the card when there is no room below.
+  function openFolderMenuAt(card, folder) {
+    const rect = card.getBoundingClientRect();
+    const margin = 10;
+    const menuWidth = 180;
+    const menuHeight = 172;
+    const left = Math.min(Math.max(margin, rect.right - menuWidth), window.innerWidth - menuWidth - margin);
+    let top = rect.bottom + 8;
+    if (top + menuHeight > window.innerHeight - margin) top = Math.max(margin, rect.top - menuHeight - 8);
+    setFolderMenuPosition({ left, top });
+    setFolderMenuId(folder.id);
+  }
+
+  function startFolderLongPress(event, folder) {
+    if (event.button && event.button !== 0) return;
+    cancelFolderLongPress();
+    const card = event.currentTarget;
+    folderLongPressStartRef.current = { x: event.clientX, y: event.clientY };
+    folderLongPressTimerRef.current = window.setTimeout(() => {
+      folderLongPressAtRef.current = Date.now();
+      openFolderMenuAt(card, folder);
+    }, 480);
+  }
+
+  function moveFolderLongPress(event) {
+    const start = folderLongPressStartRef.current;
+    if (!start || !folderLongPressTimerRef.current) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancelFolderLongPress();
+  }
+
+  function handleFolderCardClick(folder) {
+    // Swallow the click the browser fires right after a long press, so the menu stays put.
+    if (Date.now() - folderLongPressAtRef.current < 700) return;
+    setFolderMenuId('');
+    setActiveFolderId(folder.id);
+  }
+
+  function openFolderMenu(event, folder) {
+    event.preventDefault();
+    cancelFolderLongPress();
+    folderLongPressAtRef.current = Date.now();
+    openFolderMenuAt(event.currentTarget, folder);
+  }
+
+  function openFolderRename(folder) {
+    setFolderMenuId('');
+    setFolderEditingId(folder.id);
+    setFolderEditingName(folder.name);
+    setError('');
+    setFolderRenaming(folder);
+  }
 
   async function createFolder(event) {
     event.preventDefault();
@@ -1108,6 +1227,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setFolders(current => current.map(item => item.id === folder.id ? data : item));
       setFolderEditingId('');
       setFolderEditingName('');
+      setFolderRenaming(null);
     }
     setFolderUpdating(false);
   }
@@ -1144,6 +1264,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setFolders(current => current.filter(item => item.id !== folder.id));
       setBooks(current => current.map(book => ({ ...book, folder_ids: (book.folder_ids || []).filter(id => id !== folder.id) })));
       if (activeFolderId === folder.id) setActiveFolderId('folders');
+      setPinnedFolderIds(current => {
+        if (!current.includes(folder.id)) return current;
+        const next = current.filter(id => id !== folder.id);
+        saveStoredPinnedFolders(authUser.id, next);
+        return next;
+      });
       setFolderPendingRemoval(null);
     }
     setFolderDeleting(false);
@@ -1841,6 +1967,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     : books.filter(book => (book.folder_ids || []).includes(activeFolderId));
   const activeFolderName = activeFolderId === 'all' ? 'All Books' : folders.find(folder => folder.id === activeFolderId)?.name || '';
   const activeFolder = folders.find(folder => folder.id === activeFolderId);
+  // Pinned folders float to the top (just after "All Books"); the rest keep their created order.
+  const orderedFolders = [...folders].sort((a, b) => {
+    const pinnedA = pinnedFolderIds.indexOf(a.id);
+    const pinnedB = pinnedFolderIds.indexOf(b.id);
+    if (pinnedA !== -1 || pinnedB !== -1) {
+      if (pinnedA === -1) return 1;
+      if (pinnedB === -1) return -1;
+      return pinnedA - pinnedB;
+    }
+    return new Date(a.created_at) - new Date(b.created_at);
+  });
 
   return <section className="books-page ui reader-page" hidden={hidden} aria-labelledby={activeFolderId === 'folders' ? 'booksTitle' : undefined} aria-label={activeFolderId === 'folders' ? undefined : activeFolderName}>
     {!documentHandle ? <>
@@ -1852,16 +1989,35 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       {!authLoading && authUser && <>
         {activeFolderId === 'folders' ? <section className="reader-folder-section" aria-label="Book folders">
           <div className="reader-folder-grid" aria-label="Book folders">
-            <button type="button" className={`reader-folder-card${activeFolderId === 'all' ? ' is-active' : ''}`} aria-pressed={activeFolderId === 'all'} aria-label={`All Books, ${books.length} ${books.length === 1 ? 'item' : 'items'}`} onClick={() => setActiveFolderId('all')}>
-              <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/></svg>
+            <button type="button" className={`reader-folder-card is-all${activeFolderId === 'all' ? ' is-active' : ''}`} aria-pressed={activeFolderId === 'all'} aria-label={`All Books, ${books.length} ${books.length === 1 ? 'item' : 'items'}`} onClick={() => setActiveFolderId('all')}>
+              <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><g className="reader-folder-books"><path d="M14 24v10"/><path d="M19 21v13"/><path d="M24 23v11"/><path d="M29 20v14"/><path d="M34 24v10"/></g></svg>
               <strong>All Books</strong><span>{books.length} {books.length === 1 ? 'item' : 'items'}</span>
             </button>
-            {folders.map(folder => {
+            {orderedFolders.map(folder => {
               const itemCount = books.filter(book => (book.folder_ids || []).includes(folder.id)).length;
-              return <button type="button" key={folder.id} className={`reader-folder-card${activeFolderId === folder.id ? ' is-active' : ''}`} aria-pressed={activeFolderId === folder.id} aria-label={`${folder.name}, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}`} onClick={() => setActiveFolderId(folder.id)}>
-                <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/></svg>
-                <strong>{folder.name}</strong><span>{itemCount} {itemCount === 1 ? 'item' : 'items'}</span>
-              </button>;
+              const pinned = pinnedFolderIds.includes(folder.id);
+              const menuOpen = folderMenuId === folder.id;
+              const pinFull = !pinned && pinnedFolderIds.length >= MAX_PINNED_FOLDERS;
+              return <div className={`reader-folder-card-wrap${pinned ? ' is-pinned' : ''}${menuOpen ? ' is-menu-open' : ''}`} key={folder.id}>
+                <button type="button" className={`reader-folder-card${activeFolderId === folder.id ? ' is-active' : ''}`} aria-pressed={activeFolderId === folder.id} aria-haspopup="menu" aria-expanded={menuOpen} aria-label={`${folder.name}, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}. Long press for folder options.`}
+                  onClick={() => handleFolderCardClick(folder)}
+                  onPointerDown={event => startFolderLongPress(event, folder)}
+                  onPointerMove={moveFolderLongPress}
+                  onPointerUp={cancelFolderLongPress}
+                  onPointerLeave={cancelFolderLongPress}
+                  onPointerCancel={cancelFolderLongPress}
+                  onContextMenu={event => openFolderMenu(event, folder)}>
+                  <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/></svg>
+                  <strong>{folder.name}</strong><span>{itemCount} {itemCount === 1 ? 'item' : 'items'}</span>
+                </button>
+                {pinned && <span className="reader-folder-pinned-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span className="reader-folder-pinned-badge-text">Pinned</span></span>}
+                {menuOpen && <><button className="reader-folder-menu-dismiss" type="button" aria-label={`Close options for ${folder.name}`} onClick={() => setFolderMenuId('')}></button><div className="reader-folder-menu" role="menu" style={{ left: `${folderMenuPosition.left}px`, top: `${folderMenuPosition.top}px` }}>
+                  <button type="button" role="menuitem" disabled={pinFull} title={pinFull ? `You can pin up to ${MAX_PINNED_FOLDERS} folders` : undefined} onClick={() => { toggleFolderPin(folder.id); setFolderMenuId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>{pinned ? 'Unpin from top' : pinFull ? `Pin to top (max ${MAX_PINNED_FOLDERS})` : 'Pin to top'}</button>
+                  <button type="button" role="menuitem" onClick={() => openFolderRename(folder)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg>Rename folder</button>
+                  <button type="button" role="menuitem" className="is-danger" onClick={() => { setFolderPendingRemoval(folder); setFolderMenuId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete folder</button>
+                  <p className="reader-folder-menu-note">{pinnedFolderIds.length} of {MAX_PINNED_FOLDERS} pinned</p>
+                </div></>}
+              </div>;
             })}
             <button className="reader-folder-card reader-folder-create-card" type="button" onClick={() => { setFolderName(''); setFolderDialogBook(null); setFolderDialogOpen(true); }} aria-label="Create folder">
               <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M24 18v12m-6-6h12"/></svg>
@@ -1887,6 +2043,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             {activeFolder && <div className="reader-folder-actions-wrap">
               <button className="reader-folder-more reader-more-toggle" type="button" aria-label={`Folder options for ${activeFolder.name}`} aria-expanded={folderActionsOpen} data-menu-used={folderMenuInteracted} onClick={() => { setFolderMenuInteracted(true); setFolderActionsOpen(value => !value); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
               {folderActionsOpen && <><button className="reader-folder-menu-dismiss" type="button" aria-label="Close folder options" onClick={() => setFolderActionsOpen(false)}></button><div className="reader-folder-menu" role="menu">
+                <button type="button" role="menuitem" disabled={!pinnedFolderIds.includes(activeFolder.id) && pinnedFolderIds.length >= MAX_PINNED_FOLDERS} title={!pinnedFolderIds.includes(activeFolder.id) && pinnedFolderIds.length >= MAX_PINNED_FOLDERS ? `You can pin up to ${MAX_PINNED_FOLDERS} folders` : undefined} onClick={() => { toggleFolderPin(activeFolder.id); setFolderActionsOpen(false); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>{pinnedFolderIds.includes(activeFolder.id) ? 'Unpin from top' : pinnedFolderIds.length >= MAX_PINNED_FOLDERS ? `Pin to top (max ${MAX_PINNED_FOLDERS})` : 'Pin to top'}</button>
                 <button type="button" role="menuitem" onClick={() => { setFolderEditingId(activeFolder.id); setFolderEditingName(activeFolder.name); setFolderActionsOpen(false); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg>Rename folder</button>
                 <button type="button" role="menuitem" className="is-danger" onClick={() => { setFolderPendingRemoval(activeFolder); setFolderActionsOpen(false); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete folder</button>
               </div></>}
@@ -2028,6 +2185,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           {error && <p className="reader-error" role="alert">{error}</p>}
           <label className="auth-field" htmlFor="renameBookName">Book name<input id="renameBookName" type="text" value={bookEditingName} onChange={event => setBookEditingName(event.target.value)} maxLength={180} required autoFocus placeholder={bookPendingRename.title} /></label>
           <div className="account-confirm-actions"><button className="btn" type="button" onClick={() => { setBookPendingRename(null); setBookEditingName(''); }} disabled={bookUpdating}>Cancel</button><button className="btn primary" type="submit" disabled={bookUpdating || !bookEditingName.trim()}>{bookUpdating ? 'Saving…' : 'Save name'}</button></div>
+        </form>
+      </div>,
+      document.body
+    )}
+    {folderRenaming && createPortal(
+      <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !folderUpdating) { setFolderRenaming(null); setFolderEditingId(''); setFolderEditingName(''); } }}>
+        <form className="auth-dialog account-confirm-dialog reader-folder-dialog" role="dialog" aria-modal="true" onSubmit={event => { event.preventDefault(); renameFolder(folderRenaming); }} aria-labelledby="renameFolderTitle">
+          <button className="auth-close" type="button" aria-label="Close rename dialog" onClick={() => { if (!folderUpdating) { setFolderRenaming(null); setFolderEditingId(''); setFolderEditingName(''); } }} disabled={folderUpdating}>×</button>
+          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg></div><h2 id="renameFolderTitle">Rename folder</h2></div>
+          <p className="auth-intro">Update the name of <strong>{folderRenaming.name}</strong>.</p>
+          {error && <p className="reader-error" role="alert">{error}</p>}
+          <label className="auth-field" htmlFor="renameFolderName">Folder name<input id="renameFolderName" type="text" value={folderEditingName} onChange={event => setFolderEditingName(event.target.value)} maxLength={60} required autoFocus placeholder={folderRenaming.name} /></label>
+          <div className="account-confirm-actions"><button className="btn" type="button" onClick={() => { setFolderRenaming(null); setFolderEditingId(''); setFolderEditingName(''); }} disabled={folderUpdating}>Cancel</button><button className="btn primary" type="submit" disabled={folderUpdating || !folderEditingName.trim()}>{folderUpdating ? 'Saving…' : 'Save name'}</button></div>
         </form>
       </div>,
       document.body

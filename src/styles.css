@@ -1,5 +1,5 @@
-:root{--bg:#f6f5f2;--surface:#fff;--ink:#1b1f2a;--mute:#5d6577;--line:#e2e0da;--accent:#c2410c;--accent-ink:#fff;--chip:#eceae4;--ok:#15803d;--err:#b91c1c}
-:root[data-theme=dark]{--bg:#12151c;--surface:#1b2029;--ink:#eceef3;--mute:#9aa3b5;--line:#2a313d;--accent:#fb923c;--accent-ink:#1a1206;--chip:#262d39;--ok:#4ade80;--err:#f87171}
+:root{--bg:#f6f5f2;--surface:#fff;--ink:#1b1f2a;--mute:#5d6577;--line:#e2e0da;--accent:#c2410c;--accent-ink:#fff;--chip:#eceae4;--ok:#15803d;--err:#b91c1c;--all-books:#15803d}
+:root[data-theme=dark]{--bg:#12151c;--surface:#1b2029;--ink:#eceef3;--mute:#9aa3b5;--line:#2a313d;--accent:#fb923c;--accent-ink:#1a1206;--chip:#262d39;--ok:#4ade80;--err:#f87171;--all-books:#4ade80}
 *{box-sizing:border-box}
 body{min-height:100vh;margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.5 Georgia,"Times New Roman",serif}
 #root{height:100vh;height:100dvh;min-height:100vh;min-height:100dvh;display:flex;flex:1;flex-direction:column}
@@ -966,8 +966,11 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-folder-section-heading .reader-manage-folders-button{width:40px;height:40px;flex:none;border-radius:50%;background:var(--surface);color:var(--mute)}
 .reader-folder-section-heading .reader-manage-folders-button:hover{border-color:var(--accent);background:var(--chip);color:var(--accent)}
 .reader-folder-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
-.reader-folder-card{min-width:0;min-height:156px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:14px 12px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);text-align:center;cursor:pointer;transition:border-color .16s ease,background .16s ease,transform .16s ease,box-shadow .16s ease}
-.reader-folder-card:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--accent) 54%,var(--line));box-shadow:0 8px 20px rgba(0,0,0,.1)}
+.reader-folder-card{min-width:0;min-height:156px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:14px 12px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);text-align:center;cursor:pointer;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;touch-action:manipulation;user-select:none;-webkit-user-select:none;--folder-glow:var(--accent);transition:border-color .2s ease,background .2s ease,transform .2s cubic-bezier(.22,.61,.36,1),box-shadow .2s ease}
+/* One shared border-glow treatment for every folder card; each variant only retints it via --folder-glow. */
+.reader-folder-card:active{border-color:var(--folder-glow);box-shadow:0 0 0 3px color-mix(in srgb,var(--folder-glow) 20%,transparent),0 8px 22px rgba(0,0,0,.14)}
+@media(hover:hover){.reader-folder-card:hover{border-color:var(--folder-glow);box-shadow:0 0 0 3px color-mix(in srgb,var(--folder-glow) 18%,transparent),0 8px 22px rgba(0,0,0,.14);transform:translateY(-2px)}}
+.reader-folder-card:active{transform:scale(.98)}
 .reader-folder-contents{margin:0}
 .reader-folder-content-heading{position:sticky;top:0;z-index:10;display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin:0 -2px;padding:8px 2px 12px;border:0;border-bottom:1px solid var(--line);background:var(--bg);box-shadow:none;backdrop-filter:none}
 .reader-folder-heading-main{flex:1;min-width:0;display:grid;justify-items:start;gap:3px}
@@ -980,12 +983,15 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-folder-content-title{flex:1;min-width:0}
 .reader-folder-content-title p{margin:3px 0 0;color:var(--mute);font-size:.86rem}
 .reader-folder-actions-wrap{position:relative;flex:none;margin-top:-4px}
-.reader-folder-more{width:38px;height:38px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--mute);cursor:pointer;transition:border-color .16s ease,background .16s ease,color .16s ease}
+.reader-folder-more{width:38px;height:38px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--mute);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:border-color .16s ease,background .16s ease,color .16s ease,transform .16s ease}
+.reader-folder-more:active{transform:scale(.92)}
 .reader-folder-more:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:var(--chip);color:var(--accent)}
 .reader-folder-more svg{width:19px;height:19px;fill:currentColor}
 .reader-folder-menu-dismiss{position:fixed;z-index:60;inset:0;border:0;background:transparent;cursor:default}
-.reader-folder-menu{position:absolute;z-index:61;top:calc(100% + 8px);right:0;width:190px;display:grid;gap:4px;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.25)}
-.reader-folder-menu button{display:flex;align-items:center;gap:10px;padding:10px;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left;font:600 .9rem system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
+.reader-folder-menu{position:absolute;z-index:61;top:calc(100% + 8px);right:0;width:190px;display:grid;gap:4px;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.25);transform-origin:top right;animation:folderMenuIn .18s cubic-bezier(.22,.61,.36,1)}
+@keyframes folderMenuIn{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.reader-folder-menu{animation:none}.reader-folder-card,.reader-folder-more{transition:none}}
+.reader-folder-menu button{display:flex;align-items:center;gap:10px;padding:10px;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left;font:600 .9rem system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background .15s ease,color .15s ease}
 .reader-folder-menu button:hover{background:var(--chip)}
 .reader-folder-menu button.is-danger{color:var(--danger,#e85b5b)}
 .reader-folder-menu svg,.reader-folder-rename-inline svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -1010,6 +1016,22 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-folder-create-card .reader-folder-card-icon path:last-child{fill:none;stroke-width:2.2}
 .reader-folder-create-card strong{color:var(--accent)}
 .reader-folder-create-card:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--surface))}
+.reader-folder-card.is-all:not(.is-active){--folder-glow:var(--all-books);border-color:color-mix(in srgb,var(--all-books) 42%,var(--line))}
+.reader-folder-card.is-all:hover:not(.is-active),.reader-folder-card.is-all:active:not(.is-active){border-color:var(--all-books)}
+.reader-folder-card.is-all .reader-folder-card-icon{fill:color-mix(in srgb,var(--all-books) 24%,var(--surface));stroke:var(--all-books)}
+.reader-folder-card.is-all strong{color:var(--all-books)}
+.reader-folder-card-icon .reader-folder-books{fill:none;stroke:var(--all-books);stroke-width:1.7;stroke-linecap:round}
+.reader-folder-card-wrap{position:relative;display:flex;min-width:0}
+.reader-folder-card-wrap .reader-folder-card{flex:1;width:100%}
+.reader-folder-card-wrap.is-pinned .reader-folder-card:not(.is-active){--folder-glow:var(--accent);border-color:color-mix(in srgb,var(--accent) 42%,var(--line))}
+.reader-folder-card-wrap.is-pinned .reader-folder-card:not(.is-active):is(:hover,:active){border-color:var(--accent)}
+.reader-folder-card-wrap.is-menu-open{z-index:2}
+.reader-folder-pinned-badge{position:absolute;top:8px;right:8px;display:inline-flex;align-items:center;gap:4px;padding:3px 8px 3px 6px;border-radius:999px;background:color-mix(in srgb,var(--accent) 14%,var(--surface));color:var(--accent);font:700 .66rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:.02em;pointer-events:none}
+.reader-folder-pinned-badge svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.reader-folder-card-wrap .reader-folder-menu{position:fixed;top:auto;right:auto;width:180px;max-width:calc(100vw - 20px)}
+.reader-folder-menu button:disabled{opacity:.45;cursor:not-allowed}
+.reader-folder-menu button:disabled:hover{background:transparent}
+.reader-folder-menu-note{margin:0;padding:7px 8px 3px;border-top:1px solid var(--line);color:var(--mute);font:600 .72rem/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
 .reader-book-card{display:grid;grid-template-columns:minmax(0,1fr) 40px;grid-template-areas:"open actions";align-items:start;gap:10px 12px}
 .reader-book-card .reader-book-open{grid-area:open;width:100%;min-width:0}
 .reader-book-actions-wrap{position:relative;grid-area:actions;align-self:start;justify-self:end;z-index:1}
@@ -1077,8 +1099,8 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-folder-manage-action:disabled{opacity:.55;cursor:wait}
 .reader-folder-manage-action svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .reader-folder-delete-overlay{z-index:1800}
-@media(max-width:600px){.reader-folder-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.reader-folder-card{min-height:142px;padding:12px 9px}.reader-folder-card-icon{width:66px;height:56px}}
-@media(max-width:360px){.reader-folder-grid{gap:8px}.reader-folder-card{min-height:132px;padding:10px 7px}.reader-folder-card-icon{width:58px;height:50px}.reader-folder-card strong{font-size:.82rem}}
+@media(max-width:600px){.reader-folder-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.reader-folder-card{min-height:132px;padding:12px 8px}.reader-folder-card-icon{width:56px;height:48px}.reader-folder-pinned-badge{padding:3px;gap:0}.reader-folder-pinned-badge-text{display:none}.reader-folder-pinned-badge svg{width:12px;height:12px}}
+@media(max-width:360px){.reader-folder-grid{gap:7px}.reader-folder-card{min-height:120px;padding:9px 6px}.reader-folder-card-icon{width:46px;height:40px}.reader-folder-card strong{font-size:.76rem}}
 .reader-document-full .reader-text{width:min(calc(100% - 24px),1000px);margin:16px auto 0;padding-bottom:24px}
 @media(max-width:760px){.reader-document-full .reader-text{width:calc(100% - 16px);margin:12px auto 0;padding-bottom:24px}}
 .reader-book-card{position:relative;min-height:0;display:block;padding:0;border-radius:8px;aspect-ratio:3/4;background:linear-gradient(150deg,color-mix(in srgb,var(--surface) 94%,var(--accent)),var(--surface) 68%);transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease}
