@@ -350,11 +350,12 @@ function ReaderTextBlocks({ text }) {
   });
 }
 
-function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
+function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory }) {
   const stageRef = useRef(null);
   const pageFrameRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
+  const stageScrollWidthRef = useRef(0);
   const [stageWidth, setStageWidth] = useState(0);
 
   useEffect(() => {
@@ -397,6 +398,8 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
         renderCanvas.width = Math.ceil(viewport.width * pixelRatio - 1e-3);
         renderCanvas.height = Math.ceil(viewport.height * pixelRatio - 1e-3);
         const renderContext = renderCanvas.getContext('2d', { alpha: false });
+        renderContext.fillStyle = '#ffffff';
+        renderContext.fillRect(0, 0, renderCanvas.width, renderCanvas.height);
         renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
         const textContent = await page.getTextContent();
         if (cancelled) return;
@@ -408,11 +411,31 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
           const cssHeight = renderCanvas.height / pixelRatio;
           frame.style.width = `${cssWidth}px`;
           frame.style.height = `${cssHeight}px`;
-          visibleCanvas.width = renderCanvas.width;
-          visibleCanvas.height = renderCanvas.height;
+          // Only resize the visible canvas when its resolution changes; resizing clears
+          // the bitmap, so a redundant resize would flicker during zoom.
+          if (visibleCanvas.width !== renderCanvas.width || visibleCanvas.height !== renderCanvas.height) {
+            visibleCanvas.width = renderCanvas.width;
+            visibleCanvas.height = renderCanvas.height;
+          }
           visibleCanvas.style.width = `${cssWidth}px`;
           visibleCanvas.style.height = `${cssHeight}px`;
-          visibleCanvas.getContext('2d', { alpha: false })?.drawImage(renderCanvas, 0, 0);
+          // The visible context keeps an alpha channel (its white CSS background shows
+          // through), so a cleared frame reads as white paper instead of opaque black.
+          visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
+          // Keep the page horizontally centred so zooming (or returning from Reading
+          // mode) never drifts it to one side.
+          const stage = stageRef.current;
+          if (stage) {
+            const max = stage.scrollWidth - stage.clientWidth;
+            if (max <= 0) {
+              stage.scrollLeft = 0;
+            } else {
+              const previous = stageScrollWidthRef.current;
+              const fraction = previous > 0 ? (stage.scrollLeft + stage.clientWidth / 2) / previous : (scrollMemory?.current?.center ?? 0.5);
+              stage.scrollLeft = Math.max(0, Math.min(max, fraction * stage.scrollWidth - stage.clientWidth / 2));
+            }
+            stageScrollWidthRef.current = stage.scrollWidth;
+          }
           onRendered?.();
         }
       } catch (error) {
@@ -425,7 +448,7 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered }) {
     return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
   }, [pdf, pageNumber, stageWidth, zoom, onRendered]);
 
-  return <div className="reader-pdf-stage" ref={stageRef} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
+  return <div className="reader-pdf-stage" ref={stageRef} onScroll={() => { const el = stageRef.current; if (el && scrollMemory?.current && el.scrollWidth > 0) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth; }} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
 }
 
 function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
@@ -477,6 +500,8 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
         renderCanvas.width = Math.ceil(viewport.width * pixelRatio - 1e-3);
         renderCanvas.height = Math.ceil(viewport.height * pixelRatio - 1e-3);
         const renderContext = renderCanvas.getContext('2d', { alpha: false });
+        renderContext.fillStyle = '#ffffff';
+        renderContext.fillRect(0, 0, renderCanvas.width, renderCanvas.height);
         renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
         const textContent = await page.getTextContent();
         if (cancelled) return;
@@ -484,11 +509,17 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
         await Promise.all([renderTask.promise, textLayer.render()]);
         if (cancelled || !canvasRef.current) return;
         const visibleCanvas = canvasRef.current;
-        visibleCanvas.width = renderCanvas.width;
-        visibleCanvas.height = renderCanvas.height;
+        // Only resize the visible canvas when its resolution changes; resizing clears
+        // the bitmap, so a redundant resize would flicker during zoom.
+        if (visibleCanvas.width !== renderCanvas.width || visibleCanvas.height !== renderCanvas.height) {
+          visibleCanvas.width = renderCanvas.width;
+          visibleCanvas.height = renderCanvas.height;
+        }
         visibleCanvas.style.width = `${renderCanvas.width / pixelRatio}px`;
         visibleCanvas.style.height = `${renderCanvas.height / pixelRatio}px`;
-        visibleCanvas.getContext('2d', { alpha: false })?.drawImage(renderCanvas, 0, 0);
+        // The visible context keeps an alpha channel (its white CSS background shows
+        // through), so a cleared frame reads as white paper instead of opaque black.
+        visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
         onRendered?.();
       } catch (error) {
         if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
@@ -503,13 +534,14 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
   return <div className="reader-pdf-scroll-page" ref={holderRef} data-pdf-tone={tone} style={{ width: `${width}px`, aspectRatio: String(aspect) }} aria-label={`PDF page ${pageNumber}`}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label={`Selectable text for page ${pageNumber}`} /></div>;
 }
 
-function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered }) {
+function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, scrollMemory }) {
   const scrollRef = useRef(null);
   const [width, setWidth] = useState(0);
   const [aspect, setAspect] = useState(8.5 / 11);
   const lastPageRef = useRef(0);
   const rafRef = useRef(0);
   const firstRenderedRef = useRef(false);
+  const scrollWidthRef = useRef(0);
   const onChangeRef = useRef(onPageChange);
   onChangeRef.current = onPageChange;
   const handlePageRendered = useCallback(() => {
@@ -544,13 +576,14 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered }
     if (!el || rafRef.current) return;
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = 0;
+      if (el.scrollWidth > 0 && scrollMemory?.current) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth;
       const current = Math.max(1, Math.min(pdf.numPages, Math.round(el.scrollTop / step) + 1));
       if (lastPageRef.current !== current) {
         lastPageRef.current = current;
         onChangeRef.current?.(current);
       }
     });
-  }, [step, pdf.numPages]);
+  }, [step, pdf.numPages, scrollMemory]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -558,6 +591,22 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered }
     lastPageRef.current = pageNumber;
     el.scrollTop = (pageNumber - 1) * step;
   }, [pageNumber, width, step]);
+
+  // Hold the horizontal position steady: centre the page once it is laid out and keep
+  // the same centre point while zooming, so the view never drifts sideways.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !width) return;
+    const max = el.scrollWidth - el.clientWidth;
+    if (max <= 0) {
+      el.scrollLeft = 0;
+    } else {
+      const previous = scrollWidthRef.current;
+      const fraction = previous > 0 ? (el.scrollLeft + el.clientWidth / 2) / previous : (scrollMemory?.current?.center ?? 0.5);
+      el.scrollLeft = Math.max(0, Math.min(max, fraction * el.scrollWidth - el.clientWidth / 2));
+    }
+    scrollWidthRef.current = el.scrollWidth;
+  }, [pageWidth, width, scrollMemory]);
 
   return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} />)}</div>;
 }
@@ -648,6 +697,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [readerMode, setReaderMode] = useState('pdf');
   const [pdfScroll, setPdfScroll] = useState(false);
   const [pdfTone, setPdfTone] = useState('original');
+  const [readerTextTone, setReaderTextTone] = useState('original');
   const [readerControlsOpen, setReaderControlsOpen] = useState(false);
   const [readerControlsInteracted, setReaderControlsInteracted] = useState(false);
   const [readerChromeVisible, setReaderChromeVisible] = useState(true);
@@ -674,13 +724,23 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantSheetOpen, setAssistantSheetOpen] = useState(false);
   const [dictionaryLookup, setDictionaryLookup] = useState(null);
-  const [zoom, setZoom] = useState(1);
+  const [pdfZoom, setPdfZoom] = useState(1);
+  const [readerTextZoom, setReaderTextZoom] = useState(1);
+  // PDF (preview) mode and Reading mode keep independent appearance settings, so
+  // changing the color/zoom in one mode never affects the other.
+  const activeTone = readerMode === 'pdf' ? pdfTone : readerTextTone;
+  const setActiveTone = readerMode === 'pdf' ? setPdfTone : setReaderTextTone;
+  const activeZoom = readerMode === 'pdf' ? pdfZoom : readerTextZoom;
+  const setActiveZoom = readerMode === 'pdf' ? setPdfZoom : setReaderTextZoom;
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
   const ocrRequestIdRef = useRef(0);
   const activeBookIdRef = useRef('');
   const readerDocumentRef = useRef(null);
+  // Remembers the horizontal centre of the PDF view so it survives zooming and
+  // switching between PDF and Reading mode (the PDF viewer remounts on switch).
+  const pdfViewMemoryRef = useRef({ center: 0.5 });
   const readerControlsRef = useRef(null);
   const readerQuestionInputRef = useRef(null);
   const readerPageFlipRef = useRef(null);
@@ -918,6 +978,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     };
   }, [documentHandle, readerChromeVisible, readerQuestionFocused, readerMode]);
 
+  // Each page (and each view mode) starts from the top so the reader always
+  // lands on the page heading instead of keeping the previous scroll position.
+  useLayoutEffect(() => {
+    const layout = readerDocumentRef.current;
+    if (!layout) return;
+    const readingSurface = layout.querySelector('.reader-text');
+    if (readingSurface) readingSurface.scrollTop = 0;
+    const pdfStage = layout.querySelector('.reader-pdf-stage');
+    if (pdfStage) pdfStage.scrollTop = 0;
+  }, [pageNumber, readerMode]);
+
   const loadBooks = useCallback(async () => {
     if (!supabase || !authUser) { setBooks([]); setFolders([]); return; }
     setLoading(true);
@@ -1153,7 +1224,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const targetPage = Math.max(1, Math.min(pdf.numPages, Math.trunc(Number(page) || 1)));
     const previousPage = pageNumberRef.current;
     pageNumberRef.current = targetPage;
-    if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode, pdfTone);
+    if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode, activeTone);
     setPageNumber(targetPage);
     setScrubPage(targetPage);
     const requestId = ++ocrRequestIdRef.current;
@@ -1185,7 +1256,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     } catch (readError) {
       if (isCurrent()) setError(friendlyError(readError));
     }
-  }, [animatePageFlip, readerMode, pdfTone]);
+  }, [animatePageFlip, readerMode, activeTone]);
 
   // Live scrub feedback: update the page number + PDF canvas immediately so the
   // page indicator and the page itself change in real time while dragging, while
@@ -1207,6 +1278,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     window.clearTimeout(scrubTextTimerRef.current);
     scrubTextTimerRef.current = window.setTimeout(() => { readPage(pdf, scrubLiveRef.current); }, 140);
   }, [documentHandle, readPage]);
+
+  const toggleReaderMode = useCallback(() => {
+    setDictionaryLookup(null);
+    setReaderMode(current => (current === 'pdf' ? 'text' : 'pdf'));
+  }, []);
 
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
@@ -1800,22 +1876,23 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                     ['gray', 'Gray', '#454b57'],
                     ['dark', 'Dark', '#252a33'],
                     ['sepia', 'Sepia', '#f3e2bf']
-                  ].map(([tone, label, swatch]) => <button key={tone} type="button" className={pdfTone === tone ? 'is-active' : ''} aria-pressed={pdfTone === tone} onClick={() => setPdfTone(tone)}><i style={{ backgroundColor: swatch }} aria-hidden="true" />{label}</button>)}
+                  ].map(([tone, label, swatch]) => <button key={tone} type="button" className={activeTone === tone ? 'is-active' : ''} aria-pressed={activeTone === tone} onClick={() => setActiveTone(tone)}><i style={{ backgroundColor: swatch }} aria-hidden="true" />{label}</button>)}
                 </div>
               </div>
               <div className="reader-pdf-zoom" aria-label="Zoom controls">
                 <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
-                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.6} onClick={() => setZoom(value => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))}>−</button>
-                <button className="btn" type="button" title="Fit page to width" onClick={() => setZoom(1)}>Fit</button>
-                <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom >= 2.4} onClick={() => setZoom(value => Math.min(2.4, Math.round((value + (readerMode === 'pdf' ? 0.2 : 0.1)) * 10) / 10))}>+</button>
+                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={activeZoom <= 0.6} onClick={() => setActiveZoom(value => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))}>−</button>
+                <button className="btn" type="button" title="Fit page to width" onClick={() => setActiveZoom(1)}>Fit</button>
+                <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={activeZoom >= 2.4} onClick={() => setActiveZoom(value => Math.min(2.4, Math.round((value + (readerMode === 'pdf' ? 0.2 : 0.1)) * 10) / 10))}>+</button>
               </div>
             </section>}
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={zoom} tone={pdfTone} onRendered={handleInitialPageRendered} />)}</div>
-            : <div className="reader-text" role="region" tabIndex={0} style={{ '--reader-zoom': String(zoom - 0.1), ...(pdfTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : pdfTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : pdfTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks text={pageText} /> : 'No selectable text was found on this page.'}</div>}
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} />)}</div>
+            : <div className="reader-text" role="region" tabIndex={0} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks text={pageText} /> : 'No selectable text was found on this page.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
+          <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>
           <input className="reader-page-scrubber" type="range" min="1" max={documentHandle.pdf.numPages} step="1" value={scrubPage} onChange={event => scrubToPage(event.target.value)} onPointerUp={() => { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); }} onKeyUp={event => { if (event.key.startsWith('Arrow') || event.key.startsWith('Page') || event.key === 'Home' || event.key === 'End') { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); } }} aria-label="Page slider" aria-valuetext={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} title={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} />
           <div className="reader-action-dock-inner">
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
