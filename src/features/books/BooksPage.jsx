@@ -360,6 +360,14 @@ function toPlainPageText(text) {
   return String(text || '').split('\n').map(line => line.replace(/^#+\s*/, '').replace(/^>\s*/, '')).join('\n').trim();
 }
 
+// Vertical-scroll PDF mode renders one text layer per page, so the readable surface has
+// to be resolved from the word/selection itself instead of the first match in the reader.
+function readableSurfaceFor(node) {
+  if (!node) return null;
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  return element?.closest?.('.reader-text, .reader-pdf-text-layer') || null;
+}
+
 function ReaderTextBlocks({ text }) {
   const blocks = parseReaderBlocks(text);
   if (!blocks.length) return null;
@@ -891,8 +899,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         dictionaryPointerSelectionChangedRef.current = false;
         if (selectionChanged) {
           const currentRange = window.getSelection?.()?.rangeCount ? window.getSelection().getRangeAt(0) : null;
-          const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
-          if (currentSelection && currentRange && textSurface?.contains(currentRange.commonAncestorContainer)) {
+          if (currentSelection && currentRange && readableSurfaceFor(currentRange.commonAncestorContainer)) {
             ignoreReaderClickUntilRef.current = Date.now() + 500;
             return;
           }
@@ -909,9 +916,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         const selection = window.getSelection?.();
         const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
         const selectedText = selection?.toString().trim();
-        const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
         dictionaryPointerSelectionRef.current = null;
-        if (selectedText && selectedRange && textSurface?.contains(selectedRange.commonAncestorContainer)) {
+        if (selectedText && selectedRange && readableSurfaceFor(selectedRange.commonAncestorContainer)) {
           // Mobile browsers may cancel the original pointer when long-press
           // enters native text selection. Keep the lookup open so its handles
           // can be adjusted without requiring another gesture.
@@ -947,18 +953,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const selection = window.getSelection?.();
       const selectedText = selection?.toString().trim();
       const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
-      const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
       if (dictionaryPointerSelectionRef.current !== null && selectedText !== dictionaryPointerSelectionRef.current) {
         dictionaryPointerSelectionChangedRef.current = true;
       }
-      if (!selectedText || selectedText.length > 60 || !selectedRange || !textSurface?.contains(selectedRange.commonAncestorContainer)) return;
+      if (!selectedText || selectedText.length > 60 || !selectedRange || !readableSurfaceFor(selectedRange.commonAncestorContainer)) return;
       if (selectedText.toLocaleLowerCase() === dictionaryLookup?.word.toLocaleLowerCase()) return;
       window.clearTimeout(dictionarySelectionTimerRef.current);
       dictionarySelectionTimerRef.current = window.setTimeout(() => {
         const currentSelection = window.getSelection?.();
         const currentText = currentSelection?.toString().trim();
         const currentRange = currentSelection?.rangeCount ? currentSelection.getRangeAt(0) : null;
-        if (!currentText || !currentRange || !textSurface.contains(currentRange.commonAncestorContainer)) return;
+        if (!currentText || !currentRange || !readableSurfaceFor(currentRange.commonAncestorContainer)) return;
         showWordDefinition(currentText, currentRange.getBoundingClientRect());
       }, 180);
     };
@@ -1629,8 +1634,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function getWordAtPoint(x, y) {
-    const readableText = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
-    if (!readableText) return null;
     let range = document.caretRangeFromPoint?.(x, y);
     if (!range && document.caretPositionFromPoint) {
       const caret = document.caretPositionFromPoint(x, y);
@@ -1640,12 +1643,30 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         range.collapse(true);
       }
     }
-    if (!range || !readableText.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) return null;
-    const node = range.startContainer;
+    // Resolve the page's own text layer: vertical-scroll PDF mode has one per page, so a
+    // first-match query would reject every press on a page other than the first.
+    if (!range || !readableSurfaceFor(range.startContainer)) return null;
+    let node = range.startContainer;
+    let offset = range.startOffset;
+    // PDF.js paints its text layer as absolutely-positioned spans, so a press can resolve
+    // to the span/layer element, or to the whitespace between two spans, rather than to
+    // the letter under the finger. Resolve both to a real character so PDF mode finds the
+    // word just like Reading Mode does.
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      node = node.childNodes[Math.min(offset, node.childNodes.length - 1)] || null;
+      offset = 0;
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE) return null;
     const text = node.textContent || '';
-    const offset = range.startOffset;
     const isWordChar = character => /[\p{L}\p{M}\p{N}'’\-]/u.test(character || '');
-    if (!isWordChar(text[offset]) && !isWordChar(text[offset - 1])) return null;
+    if (!isWordChar(text[offset]) && !isWordChar(text[offset - 1])) {
+      let left = offset - 1;
+      while (left >= 0 && !isWordChar(text[left])) left -= 1;
+      let right = offset;
+      while (right < text.length && !isWordChar(text[right])) right += 1;
+      if (left < 0 && right >= text.length) return null;
+      offset = left >= 0 ? left : right;
+    }
     let start = Math.min(offset, text.length - 1);
     if (!isWordChar(text[start])) start -= 1;
     let end = start + 1;
@@ -1717,7 +1738,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const selection = window.getSelection?.();
     const selectedWord = selection?.toString().trim();
     const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    if (selectedWord && !/\s/u.test(selectedWord) && selectedRange && readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer')?.contains(selectedRange.commonAncestorContainer)) {
+    if (selectedWord && !/\s/u.test(selectedWord) && selectedRange && readableSurfaceFor(selectedRange.commonAncestorContainer)) {
       showWordDefinition(selectedWord, selectedRange.getBoundingClientRect());
       return;
     }
@@ -1734,8 +1755,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     window.clearTimeout(dictionarySelectionTimerRef.current);
     const selection = window.getSelection?.();
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    const textSurface = readerDocumentRef.current?.querySelector('.reader-text, .reader-pdf-text-layer');
-    if (range && textSurface?.contains(range.commonAncestorContainer)) selection.removeAllRanges();
+    const textSurface = readableSurfaceFor(range?.commonAncestorContainer);
+    if (range && textSurface) selection.removeAllRanges();
     dictionaryPointerSelectionRef.current = null;
     dictionaryPointerSelectionChangedRef.current = false;
     setDictionaryLookup(null);
