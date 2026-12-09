@@ -60,6 +60,7 @@ body.app-header-hidden .category-bar,body.app-header-hidden .research-subjects{t
 .notes{display:grid;gap:6px;margin-bottom:12px}
 .note{padding:8px 12px;border-radius:8px;font-size:.88rem;background:var(--chip);border-left:4px solid var(--err)}
 .note.info{border-color:var(--mute)}
+.note.warn{border-color:var(--err);background:color-mix(in srgb,var(--err) 12%,var(--surface))}
 .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));scroll-margin-top:150px}
 .grid[hidden]{display:none}
 .briefing-ask{width:min(100%,900px);margin:0 auto 16px}
@@ -1099,7 +1100,7 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-folder-manage-action:disabled{opacity:.55;cursor:wait}
 .reader-folder-manage-action svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .reader-folder-delete-overlay{z-index:1800}
-@media(max-width:600px){.reader-folder-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.reader-folder-card{min-height:132px;padding:12px 8px}.reader-folder-card-icon{width:56px;height:48px}.reader-folder-pinned-badge{padding:3px;gap:0}.reader-folder-pinned-badge-text{display:none}.reader-folder-pinned-badge svg{width:12px;height:12px}}
+@media(max-width:600px){.reader-folder-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.reader-folder-card{min-height:132px;padding:12px 8px}.reader-folder-card-icon{width:56px;height:48px}.reader-folder-pinned-badge{padding:3px;gap:0}.reader-folder-pinned-badge-text{display:none}.reader-folder-pinned-badge svg{width:12px;height:12px}}
 @media(max-width:360px){.reader-folder-grid{gap:7px}.reader-folder-card{min-height:120px;padding:9px 6px}.reader-folder-card-icon{width:46px;height:40px}.reader-folder-card strong{font-size:.76rem}}
 .reader-document-full .reader-text{width:min(calc(100% - 24px),1000px);margin:16px auto 0;padding-bottom:24px}
 @media(max-width:760px){.reader-document-full .reader-text{width:calc(100% - 16px);margin:12px auto 0;padding-bottom:24px}}

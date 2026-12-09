@@ -13,7 +13,7 @@ const OCR_MIN_TEXT_CHARS = 16;
 export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
 const PINNED_FOLDERS_STORAGE_KEY = 'onh_book_pinned_folders_v1';
-const MAX_PINNED_FOLDERS = 2;
+const MAX_PINNED_FOLDERS = 3;
 const dictionaryCache = new Map();
 
 function readStoredReaderProgress() {
@@ -774,6 +774,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [uploadFileName, setUploadFileName] = useState('');
   const [uploadFileSize, setUploadFileSize] = useState(0);
   const [uploadResult, setUploadResult] = useState('');
+  const [uploadSkipped, setUploadSkipped] = useState([]);
   const [error, setError] = useState('');
   const [readerAssistantError, setReaderAssistantError] = useState('');
   const [question, setQuestion] = useState('');
@@ -1113,6 +1114,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       window.removeEventListener('scroll', closeMenu, true);
     };
   }, [folderMenuId]);
+
+  // Upload outcome notes (success and skipped duplicates) clear themselves after a few
+  // seconds so the bookshelf stays tidy; genuine upload errors stay until the next try.
+  useEffect(() => {
+    if (!uploadResult && uploadSkipped.length === 0) return undefined;
+    const timer = window.setTimeout(() => { setUploadResult(''); setUploadSkipped([]); }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [uploadResult, uploadSkipped]);
 
   function toggleFolderPin(folderId) {
     setPinnedFolderIds(current => {
@@ -1515,6 +1524,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     event.target.value = '';
     if (!files.length) return;
     setUploadResult('');
+    setUploadSkipped([]);
     setError('');
     if (!authUser || !supabase) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
 
@@ -1598,10 +1608,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       }
 
       if (uploadedBooks.length) setBooks(current => [...uploadedBooks, ...current]);
-      const uploadMessages = [];
-      if (uploadedBooks.length) uploadMessages.push(`${uploadedBooks.length} PDF${uploadedBooks.length === 1 ? '' : 's'} uploaded to your bookshelf.`);
-      if (skippedDuplicates.length) uploadMessages.push(`${skippedDuplicates.length} duplicate PDF${skippedDuplicates.length === 1 ? '' : 's'} skipped: ${skippedDuplicates.join(', ')}.`);
-      if (uploadMessages.length) setUploadResult(uploadMessages.join(' '));
+      if (uploadedBooks.length) setUploadResult(`${uploadedBooks.length} PDF${uploadedBooks.length === 1 ? '' : 's'} uploaded to your bookshelf.`);
+      setUploadSkipped(skippedDuplicates);
       if (failedFiles.length) setError(failedFiles.join(' '));
     } catch (uploadError) { setError(friendlyError(uploadError)); }
     finally {
@@ -1986,6 +1994,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       {!authLoading && !authUser && <div className="research-state reader-signin"><h2>Your private book shelf</h2><p>Sign in to upload PDFs and keep them in your account.</p><button className="btn primary" type="button" onClick={() => onRequireLogin?.('Sign in to upload and read your books.')}>Sign in</button></div>}
       {error && <div className="note" role="alert">{error}</div>}
       {uploadResult && <div className="note info" role="status">{uploadResult}</div>}
+      {uploadSkipped.length > 0 && <div className="note warn" role="status">{uploadSkipped.length} duplicate {uploadSkipped.length === 1 ? 'PDF' : 'PDFs'} skipped — already in your library: {uploadSkipped.join(', ')}.</div>}
       {!authLoading && authUser && <>
         {activeFolderId === 'folders' ? <section className="reader-folder-section" aria-label="Book folders">
           <div className="reader-folder-grid" aria-label="Book folders">
