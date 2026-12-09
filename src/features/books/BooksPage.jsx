@@ -11,6 +11,7 @@ const MAX_PAGE_TEXT = 14000;
 // Below this many non-space characters a page is treated as image-only and OCR runs.
 const OCR_MIN_TEXT_CHARS = 16;
 export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
+export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
 const dictionaryCache = new Map();
 
 function readStoredReaderProgress() {
@@ -42,6 +43,26 @@ function saveReaderProgress(userId, bookId, page, readerMode, readerOpen) {
     }));
   } catch {
     // Reading continues if browser storage is unavailable.
+  }
+}
+
+// Reader appearance preferences (page colour, zoom and scroll mode) are account-wide:
+// they are kept in browser storage so they survive closing and reopening the app.
+function readStoredReaderPrefs() {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(READER_PREFS_STORAGE_KEY) || 'null');
+    return stored && typeof stored === 'object' ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveReaderPrefs(userId, prefs) {
+  if (!userId) return;
+  try {
+    window.localStorage.setItem(READER_PREFS_STORAGE_KEY, JSON.stringify({ userId, ...prefs }));
+  } catch {
+    // Appearance preferences are cosmetic; ignore storage failures.
   }
 }
 
@@ -515,8 +536,10 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
           visibleCanvas.width = renderCanvas.width;
           visibleCanvas.height = renderCanvas.height;
         }
-        visibleCanvas.style.width = `${renderCanvas.width / pixelRatio}px`;
-        visibleCanvas.style.height = `${renderCanvas.height / pixelRatio}px`;
+        // The canvas is left to fill the page holder via CSS (width/height 100%). Pinning
+        // it to a fixed pixel size would leave the previous page at the wrong size while
+        // the async re-render runs, which shows up as a jump when zooming; filling the
+        // holder keeps the old frame smoothly scaled until the sharp one is drawn.
         // The visible context keeps an alpha channel (its white CSS background shows
         // through), so a cleared frame reads as white paper instead of opaque black.
         visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
@@ -732,6 +755,33 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const setActiveTone = readerMode === 'pdf' ? setPdfTone : setReaderTextTone;
   const activeZoom = readerMode === 'pdf' ? pdfZoom : readerTextZoom;
   const setActiveZoom = readerMode === 'pdf' ? setPdfZoom : setReaderTextZoom;
+  // Appearance preferences are account-wide: hydrate them once the signed-in user is
+  // known, then save every change so a reopen (or a new app launch) keeps the same look.
+  const readerPrefsUserIdRef = useRef('');
+  useEffect(() => {
+    if (!authUser?.id) return;
+    const stored = readStoredReaderPrefs();
+    if (stored?.userId === authUser.id) {
+      if (stored.pdfTone) setPdfTone(stored.pdfTone);
+      if (stored.readerTextTone) setReaderTextTone(stored.readerTextTone);
+      if (Number.isFinite(stored.pdfZoom)) setPdfZoom(stored.pdfZoom);
+      if (Number.isFinite(stored.readerTextZoom)) setReaderTextZoom(stored.readerTextZoom);
+      if (typeof stored.pdfScroll === 'boolean') setPdfScroll(stored.pdfScroll);
+    } else {
+      // Fresh account (or a different user on this device): start from the defaults so
+      // one account's appearance never carries over to another.
+      setPdfTone('original');
+      setReaderTextTone('original');
+      setPdfZoom(1);
+      setReaderTextZoom(1);
+      setPdfScroll(false);
+    }
+    readerPrefsUserIdRef.current = authUser.id;
+  }, [authUser?.id]);
+  useEffect(() => {
+    if (!authUser?.id || readerPrefsUserIdRef.current !== authUser.id) return;
+    saveReaderPrefs(authUser.id, { pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll });
+  }, [authUser?.id, pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
