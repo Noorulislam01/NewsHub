@@ -14,6 +14,15 @@ export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
 const PINNED_FOLDERS_STORAGE_KEY = 'onh_book_pinned_folders_v1';
 const MAX_PINNED_FOLDERS = 3;
+const BOOK_LIST_COLUMNS = 'id,title,storage_path,file_size,page_count,created_at';
+// The bookmark column is requested first so its value loads with the bookshelf; if the
+// bookmark migration has not run yet the selection is retried without it (see loadBooks).
+const BOOK_LIST_COLUMNS_WITH_BOOKMARK = `${BOOK_LIST_COLUMNS},bookmark_page`;
+
+function bookBookmarkPage(book) {
+  const page = Number(book?.bookmark_page);
+  return Number.isInteger(page) && page > 0 ? page : null;
+}
 
 // Word lookups can use several dictionaries at once. Every active source is queried in
 // parallel and its meaning is shown in its own block, so one unreliable source can never
@@ -331,6 +340,9 @@ function friendlyError(error) {
   const message = String(error?.message || '');
   if ((error?.code === 'PGRST205' && /user_book_folders|user_book_folder_memberships/i.test(message)) || (error?.code === 'PGRST204' && /folder_id/i.test(message))) {
     return 'Book folders need a Supabase database update. Run supabase/migrations/202612080001_user_book_folders.sql, 202612080002_user_book_folder_memberships.sql, and 202612080003_user_book_folder_rename.sql in order in your Supabase SQL Editor, then refresh this page.';
+  }
+  if (error?.code === 'PGRST204' && /bookmark_page/i.test(message)) {
+    return 'Bookmarks need a Supabase database update. Run supabase/migrations/202612080005_user_book_bookmark.sql in your Supabase SQL Editor, then refresh this page.';
   }
   if (error?.code === 'PGRST205' || /could not find the table ['"]?public\.user_books/i.test(message)) {
     return 'Book storage is not set up in Supabase yet. Run supabase/migrations/202612070001_user_books.sql in your Supabase SQL Editor, then refresh this page.';
@@ -879,7 +891,7 @@ function BookCoverThumbnail({ book, resolveUrl }) {
   </span>;
 }
 
-export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange }) {
+export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange, embedded = false, onBookCountChange }) {
   const [books, setBooks] = useState([]);
   const [folders, setFolders] = useState([]);
   const [pinnedFolderIds, setPinnedFolderIds] = useState([]);
@@ -910,6 +922,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [bookPendingRemoval, setBookPendingRemoval] = useState(null);
   const [openingBook, setOpeningBook] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
+  const [bookmarkSaving, setBookmarkSaving] = useState(false);
+  const [bookmarkPendingRemoval, setBookmarkPendingRemoval] = useState(null);
   const [readerMode, setReaderMode] = useState('pdf');
   const [pdfScroll, setPdfScroll] = useState(false);
   const [pdfTone, setPdfTone] = useState('original');
@@ -920,6 +934,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [pageNumber, setPageNumber] = useState(1);
   const pageNumberRef = useRef(1);
   const [scrubPage, setScrubPage] = useState(1);
+  // The book's single bookmark page (null when it has none) and whether the reader is
+  // currently sitting on it, which drives the toolbar bookmark button's on/off state.
+  const bookmarkedPage = bookBookmarkPage(documentHandle?.book);
+  const isOnBookmarkedPage = bookmarkedPage !== null && bookmarkedPage === pageNumber;
   const scrubRafRef = useRef(0);
   const scrubTextTimerRef = useRef(0);
   const scrubLiveRef = useRef(1);
@@ -1269,11 +1287,16 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setLoading(true);
     setError('');
     const [booksResult, foldersResult, membershipsResult] = await Promise.all([
-      supabase.from('user_books').select('id,title,storage_path,file_size,page_count,created_at').order('created_at', { ascending: false }),
+      supabase.from('user_books').select(BOOK_LIST_COLUMNS_WITH_BOOKMARK).order('created_at', { ascending: false }),
       supabase.from('user_book_folders').select('id,name,created_at').order('created_at', { ascending: true }),
       supabase.from('user_book_folder_memberships').select('book_id,folder_id')
     ]);
-    if (booksResult.error) setError(friendlyError(booksResult.error));
+    // Older projects without the bookmark migration reject the extra column; retry
+    // without it so the bookshelf still loads instead of failing outright.
+    const finalBooksResult = booksResult.error && booksResult.error.code === 'PGRST204' && /bookmark_page/i.test(String(booksResult.error.message || ''))
+      ? await supabase.from('user_books').select(BOOK_LIST_COLUMNS).order('created_at', { ascending: false })
+      : booksResult;
+    if (finalBooksResult.error) setError(friendlyError(finalBooksResult.error));
     else {
       const folderIdsByBook = new Map();
       for (const membership of membershipsResult.data || []) {
@@ -1281,7 +1304,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         assigned.push(membership.folder_id);
         folderIdsByBook.set(membership.book_id, assigned);
       }
-      const loadedBooks = (booksResult.data || []).map(book => ({ ...book, folder_ids: folderIdsByBook.get(book.id) || [] }));
+      const loadedBooks = (finalBooksResult.data || []).map(book => ({ ...book, folder_ids: folderIdsByBook.get(book.id) || [] }));
       setBooks(loadedBooks);
       setSelectedId(current => loadedBooks.some(book => book.id === current) ? current : '');
     }
@@ -1292,6 +1315,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }, [authUser]);
 
   useEffect(() => { loadBooks(); }, [loadBooks]);
+  // Keep the Library's Books tab count in sync with the bookmarked books it lists.
+  useEffect(() => { onBookCountChange?.(books.filter(book => bookBookmarkPage(book) !== null).length); }, [books, onBookCountChange]);
   useEffect(() => { setActiveFolderId('folders'); }, [authUser?.id]);
   useEffect(() => { setPinnedFolderIds(readStoredPinnedFolders(authUser?.id)); }, [authUser?.id]);
   useEffect(() => { if (activeFolderId !== 'folders') setFolderMenuId(''); }, [activeFolderId]);
@@ -1665,11 +1690,48 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderMode(current => (current === 'pdf' ? 'text' : 'pdf'));
   }, []);
 
+  // Writes (or clears, when nextPage is null) the book's single bookmark in the account.
+  const saveBookmark = useCallback(async (book, nextPage) => {
+    if (!supabase || !authUser || !book) return false;
+    setBookmarkSaving(true);
+    setError('');
+    const { data, error: updateError } = await supabase.from('user_books').update({ bookmark_page: nextPage }).eq('id', book.id).select('id,bookmark_page').single();
+    setBookmarkSaving(false);
+    if (updateError) {
+      const message = String(updateError.message || '');
+      if (updateError.code === '42501' || updateError.code === 'PGRST116' || /row-level security|permission denied/i.test(message)) {
+        setError('Bookmarks are not enabled in Supabase yet. Run supabase/migrations/202612080005_user_book_bookmark.sql in the Supabase SQL Editor, then try again.');
+      } else setError(friendlyError(updateError));
+      return false;
+    }
+    setBooks(current => current.map(item => item.id === book.id ? { ...item, ...data } : item));
+    setDocumentHandle(current => (current && current.book?.id === book.id ? { ...current, book: { ...current.book, ...data } } : current));
+    return true;
+  }, [authUser]);
+
+  // Marking the current page happens immediately; removing an existing bookmark is
+  // confirmed first, since it also drops the book out of the Library.
+  const toggleBookmark = useCallback(() => {
+    const book = documentHandle?.book;
+    if (!supabase || !authUser || !book || bookmarkSaving) return;
+    if (bookBookmarkPage(book) === pageNumber) { setBookmarkPendingRemoval(book); return; }
+    saveBookmark(book, pageNumber);
+  }, [documentHandle?.book, authUser, bookmarkSaving, pageNumber, saveBookmark]);
+
+  const confirmRemoveBookmark = useCallback(async () => {
+    const book = bookmarkPendingRemoval;
+    if (!book) return;
+    const saved = await saveBookmark(book, null);
+    if (saved) setBookmarkPendingRemoval(null);
+  }, [bookmarkPendingRemoval, saveBookmark]);
+
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
     const savedProgress = readStoredReaderProgress();
     const bookProgress = savedProgress?.userId === authUser.id ? savedProgress.booksById?.[book.id] : null;
-    const startPage = requestedPage ?? (bookProgress?.page || 1);
+    // A saved bookmark takes precedence over the last-read page, so reopening a
+    // bookmarked book always lands on the page the reader marked.
+    const startPage = requestedPage ?? (bookBookmarkPage(book) || bookProgress?.page || 1);
     const startMode = requestedMode ?? (bookProgress?.readerMode || 'pdf');
     setBusy(true);
     setError('');
@@ -2162,6 +2224,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (range && textSurface) selection.removeAllRanges();
     dictionaryPointerSelectionRef.current = null;
     dictionaryPointerSelectionChangedRef.current = false;
+    // If the source picker is open, let its close animation finish before unmounting
+    // the whole card, otherwise the list would blink away with no transition.
+    if (dictionaryMenuOpen && !dictionaryMenuClosing) {
+      closeDictionaryMenu();
+      window.setTimeout(() => setDictionaryLookup(null), 180);
+      return;
+    }
     setDictionaryMenuOpen(false);
     setDictionaryLookup(null);
   }
@@ -2243,6 +2312,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const visibleBooks = activeFolderId === 'all'
     ? books
     : books.filter(book => (book.folder_ids || []).includes(activeFolderId));
+  // Inside the Library's Books section only bookmarked books are listed, flat (no folders).
+  const embeddedBooks = books.filter(book => bookBookmarkPage(book) !== null);
+  const displayBooks = embedded ? embeddedBooks : visibleBooks;
   const activeFolderName = activeFolderId === 'all' ? 'All Books' : folders.find(folder => folder.id === activeFolderId)?.name || '';
   const activeFolder = folders.find(folder => folder.id === activeFolderId);
   // Pinned folders float to the top (just after "All Books"); the rest keep their created order.
@@ -2257,16 +2329,16 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     return new Date(a.created_at) - new Date(b.created_at);
   });
 
-  return <section className="books-page ui reader-page" hidden={hidden} aria-labelledby={activeFolderId === 'folders' ? 'booksTitle' : undefined} aria-label={activeFolderId === 'folders' ? undefined : activeFolderName}>
+  return <section className="books-page ui reader-page" hidden={hidden} aria-labelledby={!embedded && activeFolderId === 'folders' ? 'booksTitle' : undefined} aria-label={embedded ? 'Books' : activeFolderId === 'folders' ? undefined : activeFolderName}>
     {!documentHandle ? <>
-      {activeFolderId === 'folders' && <header className="books-page-header reader-heading"><div><h1 id="booksTitle">My Books</h1><p>Upload PDFs, read in text mode, summarize pages, and ask Gemini questions.</p></div></header>}
+      {!embedded && activeFolderId === 'folders' && <header className="books-page-header reader-heading"><div><h1 id="booksTitle">My Books</h1><p>Upload PDFs, read in text mode, summarize pages, and ask Gemini questions.</p></div></header>}
       {authLoading && <div className="research-state reader-signin" role="status"><h2>Restoring your bookshelf…</h2></div>}
       {!authLoading && !authUser && <div className="research-state reader-signin"><h2>Your private book shelf</h2><p>Sign in to upload PDFs and keep them in your account.</p><button className="btn primary" type="button" onClick={() => onRequireLogin?.('Sign in to upload and read your books.')}>Sign in</button></div>}
       {error && <div className="note" role="alert">{error}</div>}
       {uploadResult && <div className="note info" role="status">{uploadResult}</div>}
       {uploadSkipped.length > 0 && <div className="note warn" role="status">{uploadSkipped.length} duplicate {uploadSkipped.length === 1 ? 'PDF' : 'PDFs'} skipped — already in your library: {uploadSkipped.join(', ')}.</div>}
       {!authLoading && authUser && <>
-        {activeFolderId === 'folders' ? <section className="reader-folder-section" aria-label="Book folders">
+        {!embedded && (activeFolderId === 'folders' ? <section className="reader-folder-section" aria-label="Book folders">
           <div className="reader-folder-grid" aria-label="Book folders">
             <button type="button" className={`reader-folder-card is-all${activeFolderId === 'all' ? ' is-active' : ''}`} aria-pressed={activeFolderId === 'all'} aria-label={`All Books, ${books.length} ${books.length === 1 ? 'item' : 'items'}`} onClick={() => setActiveFolderId('all')}>
               <svg className="reader-folder-card-icon" viewBox="0 0 48 42" aria-hidden="true"><path d="M4 11a5 5 0 0 1 5-5h11l6 5h13a5 5 0 0 1 5 5v17a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M4 15a5 5 0 0 1 5-5h30a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><g className="reader-folder-books"><path d="M14 24v10"/><path d="M19 21v13"/><path d="M24 23v11"/><path d="M29 20v14"/><path d="M34 24v10"/></g></svg>
@@ -2328,13 +2400,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               </div></>}
             </div>}
           </header>
-        </section>}
+        </section>)}
         <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={uploadBook} />
-        {activeFolderId !== 'folders' && <>
+        {(embedded || activeFolderId !== 'folders') && <>
         {loading && books.length === 0 && <div className="research-state" role="status">Loading your books…</div>}
-        {!loading && books.length === 0 && <div className="research-state"><h2>No PDFs yet</h2><p>Upload a PDF to add your first book.</p></div>}
-        {!loading && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF to add it to this folder.</p></div>}
-        <div className="reader-book-grid">{visibleBooks.map(book => <article className={`reader-book-card${bookMenuOpenId === book.id ? ' is-menu-open' : ''}`} key={book.id}>
+        {!loading && embedded && embeddedBooks.length === 0 && <div className="research-state"><h2>No bookmarked books yet</h2><p>Open a book and tap the bookmark button to keep it in your Library.</p></div>}
+        {!loading && !embedded && books.length === 0 && <div className="research-state"><h2>No PDFs yet</h2><p>Upload a PDF to add your first book.</p></div>}
+        {!loading && !embedded && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF to add it to this folder.</p></div>}
+        <div className="reader-book-grid">{displayBooks.map(book => <article className={`reader-book-card${bookMenuOpenId === book.id ? ' is-menu-open' : ''}`} key={book.id}>
           <button type="button" className="reader-book-open" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy} aria-label={`Open ${book.title}`}>
             <BookCoverThumbnail book={book} resolveUrl={getSignedBookUrl} />
           </button>
@@ -2345,12 +2418,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
               <button type="button" role="menuitem" onClick={() => { openBookFolders(book); setBookMenuOpenId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Organize in folders</button>
               <button type="button" role="menuitem" onClick={() => { setBookPendingRename(book); setBookEditingName(book.title); setError(''); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg>Rename book</button>
-              <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(activeFolder ? { action: 'remove-folder', book, folderId: activeFolder.id, folderName: activeFolder.name } : { action: 'delete', book }); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{activeFolder ? 'Remove from folder' : 'Delete book'}</button>
+              <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(!embedded && activeFolder ? { action: 'remove-folder', book, folderId: activeFolder.id, folderName: activeFolder.name } : { action: 'delete', book }); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{!embedded && activeFolder ? 'Remove from folder' : 'Delete book'}</button>
             </div></>}
           </div>
           </div>
         </article>)}</div>
-        <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDFs' : `Upload PDFs to ${activeFolderName}`} title={busy ? 'Uploading PDFs' : 'Upload PDF'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
+        {!embedded && <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDFs' : `Upload PDFs to ${activeFolderName}`} title={busy ? 'Uploading PDFs' : 'Upload PDF'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>}
         </>}
       </>}
     </> : <>
@@ -2361,7 +2434,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <header className="reader-document-header">
               <button className="reader-back-button" type="button" onClick={closeBookReader} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
-              <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
+              <div className="reader-document-actions">
+                <button className={`reader-bookmark-toggle${isOnBookmarkedPage ? ' is-active' : ''}`} type="button" aria-pressed={isOnBookmarkedPage} aria-label={isOnBookmarkedPage ? `Remove bookmark on page ${pageNumber}` : `Bookmark page ${pageNumber}`} title={isOnBookmarkedPage ? 'Remove bookmark' : bookmarkedPage ? `Move bookmark to page ${pageNumber}` : 'Bookmark this page'} disabled={bookmarkSaving} onClick={toggleBookmark}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4V5a1 1 0 0 1 1-1Z"/></svg></button>
+                <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
+              </div>
             </header>
             {readerControlsOpen && <section className="reader-controls-panel" id="readerControlsPanel" ref={readerControlsRef} role="dialog" aria-label="Reader controls">
               <nav className="reader-mode-tabs" aria-label="Reading mode">
@@ -2429,7 +2505,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}${dictionaryMenuOpen && !dictionaryMenuClosing ? ' is-menu-open' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
       <header>
         <div><h2>{dictionaryLookup.word}</h2></div>
-        <button ref={dictionaryMenuButtonRef} type="button" className="reader-dictionary-source reader-dictionary-source-menu" aria-label="Choose dictionaries" title="Choose dictionaries" aria-haspopup="listbox" aria-expanded={dictionaryMenuOpen} onClick={toggleDictionaryMenu} />
+        <button ref={dictionaryMenuButtonRef} type="button" className="reader-dictionary-source reader-dictionary-source-menu" aria-label="Choose dictionaries" title="Choose dictionaries" aria-haspopup="listbox" aria-expanded={dictionaryMenuOpen && !dictionaryMenuClosing} onClick={toggleDictionaryMenu} />
         <button type="button" className="reader-dictionary-close" aria-label="Close definition" onClick={closeReaderDictionary}>×</button>
       </header>
       <div className="reader-dictionary-results">
@@ -2564,6 +2640,20 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           <div className="account-confirm-actions">
             <button className="btn" type="button" onClick={() => setBookPendingRemoval(null)} disabled={busy}>Cancel</button>
             <button className="btn primary" type="button" onClick={() => bookPendingRemoval.action === 'remove-folder' ? removeBookFromFolder(bookPendingRemoval.book, bookPendingRemoval.folderId) : removeBook(bookPendingRemoval.book)} disabled={busy}>{busy ? (bookPendingRemoval.action === 'remove-folder' ? 'Removing…' : 'Deleting…') : (bookPendingRemoval.action === 'remove-folder' ? 'Remove' : 'Delete')}</button>
+          </div>
+        </section>
+      </div>,
+      document.body
+    )}
+    {bookmarkPendingRemoval && createPortal(
+      <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !bookmarkSaving) setBookmarkPendingRemoval(null); }}>
+        <section className="auth-dialog account-confirm-dialog library-unsave-confirm book-delete-confirm" role="alertdialog" aria-modal="true" aria-labelledby="removeBookmarkTitle" aria-describedby="removeBookmarkDescription">
+          <button className="auth-close" type="button" aria-label="Cancel removing bookmark" onClick={() => !bookmarkSaving && setBookmarkPendingRemoval(null)} disabled={bookmarkSaving}>×</button>
+          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4V5a1 1 0 0 1 1-1Z"/></svg></div><h2 id="removeBookmarkTitle">Remove this bookmark?</h2></div>
+          <p className="auth-intro" id="removeBookmarkDescription">Remove the bookmark from “{bookmarkPendingRemoval.title}”? The book will be removed from your Library and will open from your last-read page instead.</p>
+          <div className="account-confirm-actions">
+            <button className="btn" type="button" onClick={() => setBookmarkPendingRemoval(null)} disabled={bookmarkSaving}>Keep bookmark</button>
+            <button className="btn primary" type="button" onClick={confirmRemoveBookmark} disabled={bookmarkSaving}>{bookmarkSaving ? 'Removing…' : 'Remove bookmark'}</button>
           </div>
         </section>
       </div>,

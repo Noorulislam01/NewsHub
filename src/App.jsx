@@ -45,7 +45,6 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(readActiveTab);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [bookReaderOpen, setBookReaderOpen] = useState(false);
-  const readerIsVisible = activeTab === 'books' && bookReaderOpen;
   const startupRefreshPolicy = useRef(null);
   if (startupRefreshPolicy.current === null) {
     const navigationType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type;
@@ -68,6 +67,10 @@ export default function App() {
   const [newsSearchDraft, setNewsSearchDraft] = useState('');
   const [newsSearch, setNewsSearch] = useState('');
   const [librarySection, setLibrarySection] = useState('news');
+  const [libraryBookCount, setLibraryBookCount] = useState(0);
+  // The in-app reader hides the app chrome whether the book was opened from the Books tab
+  // or from the Books section inside the Library.
+  const readerIsVisible = bookReaderOpen && (activeTab === 'books' || (activeTab === 'library' && librarySection === 'books'));
   const [sourceNavigation, setSourceNavigation] = useState(null);
   const [installAvailable, setInstallAvailable] = useState(false);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
@@ -441,10 +444,10 @@ export default function App() {
           <span>Feeds loaded: <b>{feed.feedStatus.loaded}</b></span>
           <span>Last updated: <b>{feed.feedStatus.updated}</b></span>
         </div>}
-        {activeTab === 'library' && <>
+        {activeTab === 'library' && !readerIsVisible && <>
           <div className="library-heading-group ui">
-            <h1 id="librarySectionTitle" className="library-heading">{librarySection === 'research' ? 'Saved Research' : 'Saved News'}</h1>
-            <p>{librarySection === 'research' ? 'Research papers saved to your Library.' : 'News articles saved to your Library.'}</p>
+            <h1 id="librarySectionTitle" className="library-heading">{librarySection === 'books' ? 'My Books' : librarySection === 'research' ? 'Saved Research' : 'Saved News'}</h1>
+            <p>{librarySection === 'books' ? 'PDFs saved to your Library.' : librarySection === 'research' ? 'Research papers saved to your Library.' : 'News articles saved to your Library.'}</p>
           </div>
           <nav className="library-section-tabs ui" aria-label="Library sections">
           <button className={librarySection === 'news' ? 'is-active' : ''} type="button" aria-pressed={librarySection === 'news'} onClick={() => setLibrarySection('news')}>
@@ -452,6 +455,9 @@ export default function App() {
           </button>
           <button className={librarySection === 'research' ? 'is-active' : ''} type="button" aria-pressed={librarySection === 'research'} onClick={() => setLibrarySection('research')}>
             <span>Research</span><small>{savedResearchArticles.length}</small>
+          </button>
+          <button className={librarySection === 'books' ? 'is-active' : ''} type="button" aria-pressed={librarySection === 'books'} onClick={() => setLibrarySection('books')}>
+            <span>Books</span><small>{libraryBookCount}</small>
           </button>
           </nav>
         </>}
@@ -484,7 +490,7 @@ export default function App() {
             </button>
           </nav>
         </div>
-        {(activeTab === 'home' || activeTab === 'library') && <div className="notes ui" id="notes" aria-live="polite">
+        {(activeTab === 'home' || (activeTab === 'library' && !readerIsVisible)) && <div className="notes ui" id="notes" aria-live="polite">
           {library.error && <div className="note" role="alert">{library.error}</div>}
           {activeTab === 'home' && chats.error && <div className="note" role="alert">{chats.error}</div>}
           {activeTab === 'home' && feed.loadingMessage && <div className="note info">{feed.loadingMessage}</div>}
@@ -528,10 +534,12 @@ export default function App() {
           onRequireLogin={requireLogin}
         />
         <BooksPage
-          hidden={activeTab !== 'books'}
+          hidden={activeTab !== 'books' && !(activeTab === 'library' && librarySection === 'books')}
           enabled={activeTab === 'books'}
+          embedded={activeTab === 'library' && librarySection === 'books'}
           authUser={auth.user}
           authLoading={auth.loading}
+          onBookCountChange={setLibraryBookCount}
           onRequireLogin={requireLogin}
           onReaderOpenChange={setBookReaderOpen}
         />

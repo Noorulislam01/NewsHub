@@ -923,10 +923,9 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-dictionary-popover>footer a{color:var(--accent)}
 .reader-dictionary-source{flex:none;-webkit-appearance:none;appearance:none;width:30px;height:30px;padding:0;border:1px solid var(--line);border-radius:50%;background-color:var(--chip);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23717b8d' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 7v14'/%3E%3Cpath d='M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center;background-size:17px 17px;color:var(--ink);font-size:0;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background-color .2s ease,border-color .2s ease,color .2s ease,box-shadow .2s ease,transform .18s cubic-bezier(.22,.61,.36,1)}
 .reader-dictionary-source option{font-size:.85rem}
-.reader-dictionary-source:hover{border-color:var(--accent)}
+@media(hover:hover){.reader-dictionary-source:hover{border-color:var(--accent);background-color:color-mix(in srgb,var(--accent) 12%,var(--chip))}}
 .reader-dictionary-source:focus,.reader-dictionary-source:focus-visible{outline:none;box-shadow:none}
 .reader-dictionary-source:active{transform:scale(.9)}
-.reader-dictionary-source:hover{background-color:color-mix(in srgb,var(--accent) 12%,var(--chip))}
 .reader-dictionary-source[aria-expanded=true]{border-color:var(--accent);background-color:color-mix(in srgb,var(--accent) 14%,var(--chip));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
 .reader-dictionary-source-menu{display:grid}
 .reader-dictionary-menu{position:fixed;z-index:400;display:grid;gap:2px;overflow:auto;overscroll-behavior:contain;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 30px rgba(0,0,0,.3);transform-origin:top center;animation:reader-dictionary-menu-in .18s cubic-bezier(.22,.61,.36,1)}
@@ -1257,13 +1256,23 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-document-header{gap:12px}
 .reader-back-button,.reader-controls-toggle{width:42px;min-width:42px;height:42px;min-height:42px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink)}
 .reader-back-button{justify-content:center;gap:0}
+.reader-document-actions{display:flex;align-items:center;gap:8px}
+.reader-bookmark-toggle{width:42px;min-width:42px;height:42px;min-height:42px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink);cursor:pointer;-webkit-tap-highlight-color:transparent;appearance:none;outline:none;transition:transform .2s cubic-bezier(.2,.75,.25,1),background-color .18s ease,border-color .18s ease,color .18s ease}
+.reader-bookmark-toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:fill .18s ease,transform .2s cubic-bezier(.2,.75,.25,1)}
+.reader-bookmark-toggle.is-active{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--chip))}
+.reader-bookmark-toggle.is-active svg{fill:currentColor}
+.reader-bookmark-toggle:active{transform:scale(.93)}
+.reader-bookmark-toggle:disabled{opacity:.5;cursor:default}
+.reader-bookmark-toggle:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent)}
+@media(hover:hover){.reader-bookmark-toggle:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));color:var(--accent)}.reader-bookmark-toggle:hover svg{transform:translateY(-1px)}}
+@media(prefers-reduced-motion:reduce){.reader-bookmark-toggle,.reader-bookmark-toggle svg{transition:none}}
 .reader-back-button span{display:none}
 .reader-back-button svg{width:20px;height:20px;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .reader-controls-toggle svg{width:19px;height:19px}
 .reader-controls-toggle:hover,.reader-back-button:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));color:var(--accent)}
 .reader-document-title h1{font-size:clamp(1.12rem,1.8vw,1.34rem);line-height:1.25;letter-spacing:-.02em}
 @media(max-width:760px){.reader-document-header{gap:10px}.reader-back-button,.reader-controls-toggle{width:42px;min-width:42px;height:42px;min-height:42px}.reader-document-title h1{font-size:1.06rem}}
-@media(max-width:420px){.reader-document-header{grid-template-columns:42px minmax(0,1fr) 42px;column-gap:8px;row-gap:0}.reader-back-button{grid-row:1;grid-column:1}.reader-document-title{grid-row:1;grid-column:2}.reader-document-title h1{font-size:1.02rem}.reader-controls-toggle{grid-row:1;grid-column:3}}
+@media(max-width:420px){.reader-document-header{grid-template-columns:42px minmax(0,1fr) auto;column-gap:8px;row-gap:0}.reader-back-button{grid-row:1;grid-column:1}.reader-document-title{grid-row:1;grid-column:2}.reader-document-title h1{font-size:1.02rem}.reader-document-actions{grid-row:1;grid-column:3}}
 .reader-controls-toggle{transition:transform .2s cubic-bezier(.2,.75,.25,1),background-color .18s ease,border-color .18s ease,color .18s ease,box-shadow .18s ease}
 .reader-controls-toggle{-webkit-tap-highlight-color:transparent;appearance:none;outline:none;box-shadow:none}
 .reader-controls-toggle svg{transition:transform .22s cubic-bezier(.2,.75,.25,1)}
