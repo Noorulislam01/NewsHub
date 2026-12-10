@@ -910,6 +910,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderMenuPosition, setFolderMenuPosition] = useState({ left: 0, top: 0 });
   const [folderRenaming, setFolderRenaming] = useState(null);
   const [bookMenuOpenId, setBookMenuOpenId] = useState('');
+  const [bookMenuUp, setBookMenuUp] = useState(false);
+  const bookMenuButtonRef = useRef(null);
+  const bookMenuRef = useRef(null);
   const [bookMenuInteractedId, setBookMenuInteractedId] = useState('');
   const [bookPendingRename, setBookPendingRename] = useState(null);
   const [bookEditingName, setBookEditingName] = useState('');
@@ -1367,6 +1370,44 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   // Anchor the menu to the card but clamp it inside the window so it is never clipped
   // by the screen edges, and flip it above the card when there is no room below.
+  // Flip the PDF card options menu upward when opening downward would clip it
+  // below the viewport or behind the bottom navigation bar.
+  function shouldOpenBookMenuUp(buttonRect, menuHeight = 170) {
+    const gap = 7;
+    const headerBottom = document.getElementById('pageTop')?.getBoundingClientRect().bottom ?? 0;
+    const bottomNavTop = document.querySelector('.bottom-navigation-shell')?.getBoundingClientRect().top ?? window.innerHeight;
+    const topLimit = Math.max(10, headerBottom + 8);
+    const bottomLimit = Math.min(window.innerHeight, bottomNavTop) - 10;
+    const spaceBelow = bottomLimit - (buttonRect.bottom + gap);
+    const spaceAbove = (buttonRect.top - gap) - topLimit;
+    return spaceBelow < menuHeight && spaceAbove > spaceBelow;
+  }
+
+  function toggleBookMenu(event, bookId) {
+    setBookMenuInteractedId(bookId);
+    if (bookMenuOpenId === bookId) {
+      setBookMenuOpenId('');
+      return;
+    }
+    const button = event.currentTarget;
+    bookMenuButtonRef.current = button;
+    setBookMenuUp(shouldOpenBookMenuUp(button.getBoundingClientRect()));
+    setBookMenuOpenId(bookId);
+  }
+
+  useLayoutEffect(() => {
+    if (!bookMenuOpenId) return undefined;
+    const updateBookMenuDirection = () => {
+      if (!bookMenuButtonRef.current || !bookMenuRef.current) return;
+      const buttonRect = bookMenuButtonRef.current.getBoundingClientRect();
+      const menuHeight = bookMenuRef.current.offsetHeight || 170;
+      setBookMenuUp(shouldOpenBookMenuUp(buttonRect, menuHeight));
+    };
+    updateBookMenuDirection();
+    window.addEventListener('resize', updateBookMenuDirection);
+    return () => window.removeEventListener('resize', updateBookMenuDirection);
+  }, [bookMenuOpenId]);
+
   function openFolderMenuAt(card, folder) {
     const rect = card.getBoundingClientRect();
     const margin = 10;
@@ -2414,8 +2455,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           <div className="reader-book-info-row">
           <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span></button>
           {!embedded && <div className="reader-book-actions-wrap">
-            <button className="reader-book-more reader-more-toggle" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} data-menu-used={bookMenuInteractedId === book.id} onClick={() => { setBookMenuInteractedId(book.id); setBookMenuOpenId(current => current === book.id ? '' : book.id); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
-            {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className="reader-book-menu" role="menu">
+            <button className="reader-book-more reader-more-toggle" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} data-menu-used={bookMenuInteractedId === book.id} onClick={event => toggleBookMenu(event, book.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+            {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className={`reader-book-menu${bookMenuUp ? ' is-up' : ''}`} ref={bookMenuRef} role="menu">
               <button type="button" role="menuitem" onClick={() => { openBookFolders(book); setBookMenuOpenId(''); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 10v7m-3.5-3.5h7"/></svg>Organize in folders</button>
               <button type="button" role="menuitem" onClick={() => { setBookPendingRename(book); setBookEditingName(book.title); setError(''); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/></svg>Rename book</button>
               <button type="button" role="menuitem" className="is-danger" onClick={() => { setBookPendingRemoval(!embedded && activeFolder ? { action: 'remove-folder', book, folderId: activeFolder.id, folderName: activeFolder.name } : { action: 'delete', book }); setBookMenuOpenId(''); }} disabled={busy}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>{!embedded && activeFolder ? 'Remove from folder' : 'Delete book'}</button>
