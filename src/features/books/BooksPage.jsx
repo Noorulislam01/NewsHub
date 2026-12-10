@@ -3379,9 +3379,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           })}
           <button type="button" className="reader-highlight-done" onClick={finishHighlighting}>Done</button>
         </div>}
-      </div>
-    </>}
-    {assistantSheetOpen && documentHandle && <div className="reader-sheet-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setAssistantSheetOpen(false); }}>
+        {assistantSheetOpen && documentHandle && <div className="reader-sheet-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setAssistantSheetOpen(false); }}>
       <section className="reader-assistant-sheet" role="dialog" aria-modal="false" aria-labelledby="readerSheetTitle">
         <header><div className="reader-sheet-grabber" aria-hidden="true"/><h2 id="readerSheetTitle">{answerKind === 'summary' ? 'Page summary' : 'Ask Gemini'}</h2><button className="reader-sheet-close" type="button" aria-label="Close response" onClick={() => setAssistantSheetOpen(false)}>×</button></header>
         <div className="reader-sheet-content" ref={readerSheetContentRef} aria-live="polite">
@@ -3395,7 +3393,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           {answerKind === 'question' && <p className="reader-privacy-note">The current page text and conversation are sent to Gemini. Related web searches may be used to add context.</p>}
         </div>
       </section>
-    </div>}
+        </div>}
+      </div>
+    </>}
     {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}${dictionaryMenuOpen && !dictionaryMenuClosing ? ' is-menu-open' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
       <header>
         <div><h2>{dictionaryLookup.word}</h2></div>
