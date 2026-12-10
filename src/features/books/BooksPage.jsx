@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -22,6 +22,234 @@ const BOOK_LIST_COLUMNS_WITH_BOOKMARK = `${BOOK_LIST_COLUMNS},bookmark_page`;
 function bookBookmarkPage(book) {
   const page = Number(book?.bookmark_page);
   return Number.isInteger(page) && page > 0 ? page : null;
+}
+
+// Reader highlights share one palette across PDF mode and Reading mode.
+export const HIGHLIGHT_COLORS = [
+  ['blue', 'Blue', 'rgba(96,165,250,.42)'],
+  ['green', 'Green', 'rgba(74,222,128,.42)'],
+  ['yellow', 'Yellow', 'rgba(250,204,21,.45)'],
+  ['pink', 'Pink', 'rgba(244,114,182,.42)']
+];
+
+function highlightColorValue(color) {
+  return HIGHLIGHT_COLORS.find(entry => entry[0] === color)?.[2] || HIGHLIGHT_COLORS[2][2];
+}
+
+function highlightColorLabel(color) {
+  return HIGHLIGHT_COLORS.find(entry => entry[0] === color)?.[1] || 'Yellow';
+}
+
+// Whitespace is collapsed on both the saved text and the surface text so a highlight
+// still matches after a re-render normalises the spacing between words/lines.
+function normalizeHighlightText(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+// A highlight is stored as the text it covers (plus which occurrence on the page), never
+// as DOM offsets, because those do not survive a re-render (zoom, page change, OCR).
+function collectTextNodes(root) {
+  const nodes = [];
+  if (!root) return nodes;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) nodes.push(node);
+  return nodes;
+}
+
+// Builds one whitespace-normalised copy of the surface text plus a pointer from every
+// normalised character back to its original text node/offset, so a match can be turned
+// into a real DOM Range even when the phrase spans several spans/paragraphs.
+function buildSurfaceIndex(nodes) {
+  let normalized = '';
+  const positions = [];
+  for (const node of nodes) {
+    const value = node.nodeValue || '';
+    for (let index = 0; index < value.length; index += 1) {
+      const character = value[index];
+      if (/\s/.test(character)) {
+        if (normalized.endsWith(' ')) continue;
+        normalized += ' ';
+      } else {
+        normalized += character;
+      }
+      positions.push({ node, offset: index });
+    }
+  }
+  return { normalized, positions };
+}
+
+function countHighlightOccurrences(haystack, needle) {
+  if (!needle) return 0;
+  let count = 0;
+  let from = 0;
+  let found = haystack.indexOf(needle, from);
+  while (found !== -1) {
+    count += 1;
+    from = found + needle.length;
+    found = haystack.indexOf(needle, from);
+  }
+  return count;
+}
+
+function highlightRangeInSurface(root, text, occurrence) {
+  const nodes = collectTextNodes(root);
+  if (!nodes.length) return null;
+  const { normalized, positions } = buildSurfaceIndex(nodes);
+  const target = normalizeHighlightText(text);
+  if (!target) return null;
+  let from = 0;
+  let found = normalized.indexOf(target, from);
+  for (let seen = 0; seen < occurrence && found !== -1; seen += 1) {
+    from = found + target.length;
+    found = normalized.indexOf(target, from);
+  }
+  if (found === -1) return null;
+  const first = positions[found];
+  const last = positions[found + target.length - 1];
+  if (!first || !last) return null;
+  const range = document.createRange();
+  range.setStart(first.node, first.offset);
+  range.setEnd(last.node, last.offset + 1);
+  return range;
+}
+
+// Turns the reader's live selection into a durable anchor (normalised text + occurrence).
+function highlightAnchorFromRange(surface, range, selectedText) {
+  const nodes = collectTextNodes(surface);
+  if (!nodes.length) return null;
+  const { normalized } = buildSurfaceIndex(nodes);
+  const target = normalizeHighlightText(selectedText);
+  if (!target || !normalized.includes(target)) return null;
+  const pageHost = surface.closest?.('[data-page]') || surface;
+  const page = Number(pageHost.dataset?.page) || 0;
+  let occurrence = 0;
+  try {
+    const before = document.createRange();
+    before.setStart(surface, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    occurrence = countHighlightOccurrences(normalizeHighlightText(before.toString()), target);
+  } catch {
+    occurrence = 0;
+  }
+  const total = countHighlightOccurrences(normalized, target);
+  if (total > 0 && occurrence >= total) occurrence = total - 1;
+  return { text: target, occurrence: Math.max(0, occurrence), page };
+}
+
+// Returns the collapsed caret range under a viewport point (Safari uses the older API).
+function caretRangeAtPoint(x, y) {
+  if (document.caretRangeFromPoint) return document.caretRangeFromPoint(x, y);
+  if (document.caretPositionFromPoint) {
+    const position = document.caretPositionFromPoint(x, y);
+    if (!position) return null;
+    const range = document.createRange();
+    range.setStart(position.offsetNode, position.offset);
+    range.collapse(true);
+    return range;
+  }
+  return null;
+}
+
+// Maps a DOM point back to its index in the surface's whitespace-normalised text.
+function normalizedIndexForPoint(positions, node, offset) {
+  let lastOfNode = -1;
+  let seenNode = false;
+  for (let index = 0; index < positions.length; index += 1) {
+    const entry = positions[index];
+    if (entry.node === node) {
+      seenNode = true;
+      if (entry.offset >= offset) return index;
+      lastOfNode = index;
+    } else if (seenNode) {
+      return lastOfNode + 1;
+    }
+  }
+  return lastOfNode >= 0 ? lastOfNode + 1 : -1;
+}
+
+// Finds the word around an index, or null when the index sits on a gap between words.
+function highlightWordBounds(text, index) {
+  const isWordChar = character => /[\p{L}\p{N}\u2019'-]/u.test(character);
+  let cursor = Math.min(Math.max(index, 0), text.length - 1);
+  if (!text[cursor] || !isWordChar(text[cursor])) {
+    if (cursor > 0 && isWordChar(text[cursor - 1])) cursor -= 1;
+    else if (isWordChar(text[cursor + 1] || '')) cursor += 1;
+    else return null;
+  }
+  let start = cursor;
+  let end = cursor + 1;
+  while (start > 0 && isWordChar(text[start - 1])) start -= 1;
+  while (end < text.length && isWordChar(text[end])) end += 1;
+  return { start, end };
+}
+
+// Finds the sentence around an index, bounded by terminal punctuation or a change of block
+// (paragraph/heading), and capped so a long unpunctuated run cannot swallow a whole page.
+function highlightSentenceBounds(text, index, blockOf) {
+  const isTerminator = character => /[.!?\u2026]/.test(character);
+  const block = blockOf(index);
+  let start = index;
+  while (start > 0 && !isTerminator(text[start - 1]) && blockOf(start - 1) === block) start -= 1;
+  let end = Math.min(index + 1, text.length);
+  while (end < text.length && !isTerminator(text[end - 1]) && blockOf(end) === block) end += 1;
+  while (start < end && /\s/.test(text[start])) start += 1;
+  while (end > start && /\s/.test(text[end - 1])) end -= 1;
+  if (end - start > 600) end = start + 600;
+  return end > start ? { start, end } : null;
+}
+
+// Builds a highlight anchor from a tap point: the word or the sentence under the finger.
+function highlightAnchorFromPoint(surface, x, y, granularity) {
+  const caret = caretRangeAtPoint(x, y);
+  if (!caret || !surface.contains(caret.startContainer)) return null;
+  const nodes = collectTextNodes(surface);
+  if (!nodes.length) return null;
+  const { normalized, positions } = buildSurfaceIndex(nodes);
+  const index = normalizedIndexForPoint(positions, caret.startContainer, caret.startOffset);
+  if (index < 0) return null;
+  const blockOf = position => positions[position]?.node?.parentElement?.closest?.('p, h1, h2, h3, h4, button, li') || positions[position]?.node?.parentElement || null;
+  const bounds = granularity === 'sentence' ? highlightSentenceBounds(normalized, index, blockOf) : highlightWordBounds(normalized, index);
+  if (!bounds) return null;
+  const first = positions[bounds.start];
+  const last = positions[bounds.end - 1];
+  if (!first || !last) return null;
+  const range = document.createRange();
+  range.setStart(first.node, first.offset);
+  range.setEnd(last.node, last.offset + 1);
+  return highlightAnchorFromRange(surface, range, range.toString());
+}
+
+// Draws one translucent box per line of each highlight over the text surface and hands
+// back the boxes (in surface-local coordinates) so taps can be hit-tested against them.
+function paintHighlightLayer({ root, layer, base, highlights, onMeasure }) {
+  if (!layer) return;
+  layer.replaceChildren();
+  const measured = [];
+  if (!root || !base || !highlights?.length) { onMeasure?.(measured); return; }
+  const surfaceRect = base.getBoundingClientRect();
+  const offsetTop = surfaceRect.top + (base.clientTop || 0) - (base.scrollTop || 0);
+  const offsetLeft = surfaceRect.left + (base.clientLeft || 0) - (base.scrollLeft || 0);
+  for (const highlight of highlights) {
+    const range = highlightRangeInSurface(root, highlight.text, highlight.occurrence || 0);
+    if (!range) continue;
+    const rects = [];
+    for (const rect of range.getClientRects()) {
+      if (!rect.width || !rect.height) continue;
+      const box = { top: rect.top - offsetTop, left: rect.left - offsetLeft, width: rect.width, height: rect.height };
+      rects.push(box);
+      const mark = document.createElement('span');
+      mark.className = 'reader-highlight';
+      mark.style.top = `${box.top}px`;
+      mark.style.left = `${box.left}px`;
+      mark.style.width = `${box.width}px`;
+      mark.style.height = `${box.height}px`;
+      mark.style.backgroundColor = highlightColorValue(highlight.color);
+      layer.append(mark);
+    }
+    if (rects.length) measured.push({ id: highlight.id, color: highlight.color, rects });
+  }
+  onMeasure?.(measured);
 }
 
 // Word lookups can use several dictionaries at once. Every active source is queried in
@@ -572,13 +800,15 @@ function ReaderTextBlocks({ text }) {
   });
 }
 
-function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory }) {
+function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory, highlights, onHighlightsMeasured }) {
   const stageRef = useRef(null);
   const pageFrameRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
+  const highlightLayerRef = useRef(null);
   const stageScrollWidthRef = useRef(0);
   const [stageWidth, setStageWidth] = useState(0);
+  const [textTick, setTextTick] = useState(0);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -659,6 +889,7 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory }
             stageScrollWidthRef.current = stage.scrollWidth;
           }
           onRendered?.();
+          setTextTick(tick => tick + 1);
         }
       } catch (error) {
         if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
@@ -670,14 +901,26 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory }
     return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
   }, [pdf, pageNumber, stageWidth, zoom, onRendered]);
 
-  return <div className="reader-pdf-stage" ref={stageRef} onScroll={() => { const el = stageRef.current; if (el && scrollMemory?.current && el.scrollWidth > 0) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth; }} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
+  useEffect(() => {
+    paintHighlightLayer({
+      root: textLayerRef.current,
+      layer: highlightLayerRef.current,
+      base: pageFrameRef.current,
+      highlights,
+      onMeasure: entries => onHighlightsMeasured?.(pageNumber, entries)
+    });
+  }, [highlights, textTick, zoom, pageNumber, onHighlightsMeasured]);
+
+  return <div className="reader-pdf-stage" ref={stageRef} onScroll={() => { const el = stageRef.current; if (el && scrollMemory?.current && el.scrollWidth > 0) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth; }} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone} data-page={pageNumber}><canvas ref={canvasRef} /><div className="reader-highlight-layer" ref={highlightLayerRef} aria-hidden="true" /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
 }
 
-function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
+function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, highlights, onHighlightsMeasured }) {
   const holderRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
+  const highlightLayerRef = useRef(null);
   const [visible, setVisible] = useState(false);
+  const [textTick, setTextTick] = useState(0);
 
   useEffect(() => {
     const holder = holderRef.current;
@@ -745,6 +988,7 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
         // through), so a cleared frame reads as white paper instead of opaque black.
         visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
         onRendered?.();
+        setTextTick(tick => tick + 1);
       } catch (error) {
         if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
           console.error('Could not render PDF page:', error?.name || 'Unknown error');
@@ -755,10 +999,24 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
     return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
   }, [visible, pdf, pageNumber, width, onRendered]);
 
-  return <div className="reader-pdf-scroll-page" ref={holderRef} data-pdf-tone={tone} style={{ width: `${width}px`, aspectRatio: String(aspect) }} aria-label={`PDF page ${pageNumber}`}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label={`Selectable text for page ${pageNumber}`} /></div>;
+  const pageHighlights = useMemo(() => (highlights || []).filter(highlight => highlight.page === pageNumber), [highlights, pageNumber]);
+
+  useEffect(() => {
+    paintHighlightLayer({
+      root: textLayerRef.current,
+      layer: highlightLayerRef.current,
+      base: holderRef.current,
+      // Off-screen pages have their text layer cleared, so their marks are cleared too
+      // instead of floating over a blank page while it scrolls back into view.
+      highlights: visible ? pageHighlights : [],
+      onMeasure: entries => onHighlightsMeasured?.(pageNumber, entries)
+    });
+  }, [pageHighlights, textTick, width, pageNumber, onHighlightsMeasured, visible]);
+
+  return <div className="reader-pdf-scroll-page" ref={holderRef} data-pdf-tone={tone} data-page={pageNumber} style={{ width: `${width}px`, aspectRatio: String(aspect) }} aria-label={`PDF page ${pageNumber}`}><canvas ref={canvasRef} /><div className="reader-highlight-layer" ref={highlightLayerRef} aria-hidden="true" /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label={`Selectable text for page ${pageNumber}`} /></div>;
 }
 
-function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, scrollMemory }) {
+function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, scrollMemory, highlights, onHighlightsMeasured }) {
   const scrollRef = useRef(null);
   const [width, setWidth] = useState(0);
   const [aspect, setAspect] = useState(8.5 / 11);
@@ -832,7 +1090,7 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, 
     scrollWidthRef.current = el.scrollWidth;
   }, [pageWidth, width, scrollMemory]);
 
-  return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} />)}</div>;
+  return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} highlights={highlights} onHighlightsMeasured={onHighlightsMeasured} />)}</div>;
 }
 
 const BOOK_COVER_CACHE = new Map();
@@ -927,6 +1185,18 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [documentHandle, setDocumentHandle] = useState(null);
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
   const [bookmarkPendingRemoval, setBookmarkPendingRemoval] = useState(null);
+  // Highlights are saved per account and painted on both the PDF page and the
+  // Reading-mode text. The pin button in the toolbar turns the highlighter on, which
+  // opens the colour popover (highlightPaletteOpen); while it is on the dictionary is
+  // disabled and a tap/long-press marks the word under the finger in highlightColor.
+  // highlightMenu is the small recolor/remove menu shown when an existing mark is tapped.
+  const [highlights, setHighlights] = useState([]);
+  const [highlightSaving, setHighlightSaving] = useState(false);
+  const [highlightMode, setHighlightMode] = useState(false);
+  const [highlightPaletteOpen, setHighlightPaletteOpen] = useState(false);
+  const [highlightColor, setHighlightColor] = useState('yellow');
+  const [selectionHighlight, setSelectionHighlight] = useState(null);
+  const [highlightMenu, setHighlightMenu] = useState(null);
   const [readerMode, setReaderMode] = useState('pdf');
   const [pdfScroll, setPdfScroll] = useState(false);
   const [pdfTone, setPdfTone] = useState('original');
@@ -941,6 +1211,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // currently sitting on it, which drives the toolbar bookmark button's on/off state.
   const bookmarkedPage = bookBookmarkPage(documentHandle?.book);
   const isOnBookmarkedPage = bookmarkedPage !== null && bookmarkedPage === pageNumber;
+  const pageHighlights = useMemo(() => highlights.filter(highlight => highlight.page === pageNumber), [highlights, pageNumber]);
   const scrubRafRef = useRef(0);
   const scrubTextTimerRef = useRef(0);
   const scrubLiveRef = useRef(1);
@@ -1041,6 +1312,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const signedBookUrlCacheRef = useRef(new Map());
   const ignoreReaderClickUntilRef = useRef(0);
   const skipChromeToggleForNextClickRef = useRef(false);
+  const readingHighlightLayerRef = useRef(null);
+  // Maps a page number to the on-screen highlight boxes painted for it, so a tap on the
+  // page can be matched back to the highlight under the finger.
+  const highlightHitTestRef = useRef(new Map());
+  // Timestamp until which a programmatic word selection (double-tap/long-press dictionary)
+  // must not trigger the highlight pill, so the two never open on top of each other.
+  const highlightToolbarSuppressRef = useRef(0);
 
   const handleInitialPageRendered = useCallback(() => setOpeningBook(null), []);
 
@@ -1189,31 +1467,83 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     return () => window.clearTimeout(timer);
   }, [dictionaryMenuOpen, dictionaryMenuClosing, dictionaryMenuTick]);
 
+  // Tracks whether a long-press / drag changed the selection, which the dictionary uses to
+  // tell a deliberate lookup apart from a tap that merely collapsed the previous selection.
+  // While the highlighter tool is on it also floats the colour pill over a fresh selection.
   useEffect(() => {
     const updateForSelection = () => {
       const selection = window.getSelection?.();
-      const selectedText = selection?.toString().trim();
-      const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
-      if (dictionaryPointerSelectionRef.current !== null && selectedText !== dictionaryPointerSelectionRef.current) {
+      const selectedText = selection?.toString() || '';
+      if (dictionaryPointerSelectionRef.current !== null && selectedText.trim() !== dictionaryPointerSelectionRef.current) {
         dictionaryPointerSelectionChangedRef.current = true;
       }
-      if (!selectedText || selectedText.length > 60 || !selectedRange || !readableSurfaceFor(selectedRange.commonAncestorContainer)) return;
-      if (selectedText.toLocaleLowerCase() === dictionaryLookup?.word.toLocaleLowerCase()) return;
       window.clearTimeout(dictionarySelectionTimerRef.current);
-      dictionarySelectionTimerRef.current = window.setTimeout(() => {
-        const currentSelection = window.getSelection?.();
-        const currentText = currentSelection?.toString().trim();
-        const currentRange = currentSelection?.rangeCount ? currentSelection.getRangeAt(0) : null;
-        if (!currentText || !currentRange || !readableSurfaceFor(currentRange.commonAncestorContainer)) return;
-        showWordDefinition(currentText, currentRange.getBoundingClientRect());
-      }, 180);
+      if (!highlightMode) {
+        setSelectionHighlight(null);
+        return;
+      }
+      const text = selectedText.trim();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!text || !range || Date.now() < highlightToolbarSuppressRef.current) {
+        setSelectionHighlight(null);
+        return;
+      }
+      const surface = readableSurfaceFor(range.commonAncestorContainer);
+      if (!surface) {
+        setSelectionHighlight(null);
+        return;
+      }
+      const anchor = highlightAnchorFromRange(surface, range, text);
+      if (!anchor) {
+        setSelectionHighlight(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      setSelectionHighlight({ ...anchor, position: { x: rect.left + rect.width / 2, y: rect.top } });
     };
     document.addEventListener('selectionchange', updateForSelection);
     return () => {
       document.removeEventListener('selectionchange', updateForSelection);
       window.clearTimeout(dictionarySelectionTimerRef.current);
     };
-  }, [dictionaryLookup, documentHandle]);
+  }, [documentHandle, highlightMode]);
+
+  // A new page or mode re-renders the text surface, so an open mark menu is dismissed
+  // instead of pointing at stale geometry.
+  useEffect(() => {
+    setHighlightMenu(null);
+  }, [pageNumber, readerMode, documentHandle?.book?.id]);
+
+  // Escape closes the highlighter colour popover, and the reader settings panel takes
+  // precedence over it so the two never sit on top of each other.
+  useEffect(() => {
+    if (!highlightPaletteOpen || readerControlsOpen) return undefined;
+    const onKey = event => { if (event.key === 'Escape') setHighlightPaletteOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [highlightPaletteOpen, readerControlsOpen]);
+
+  useEffect(() => {
+    if (readerControlsOpen) setHighlightPaletteOpen(false);
+  }, [readerControlsOpen]);
+
+  // The mark menu floats over the page, so a scroll, resize or Escape dismisses it
+  // instead of leaving it pinned to stale coordinates.
+  useEffect(() => {
+    if (!highlightMenu) return undefined;
+    const dismiss = event => {
+      if (event.type === 'keydown' && event.key !== 'Escape') return;
+      setHighlightMenu(null);
+    };
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('keydown', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('keydown', dismiss);
+    };
+  }, [highlightMenu]);
 
   useEffect(() => () => {
     window.clearTimeout(dictionaryLongPressTimerRef.current);
@@ -1284,6 +1614,27 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const pdfStage = layout.querySelector('.reader-pdf-stage');
     if (pdfStage) pdfStage.scrollTop = 0;
   }, [pageNumber, readerMode]);
+
+  const measurePageHighlights = useCallback((page, entries) => {
+    highlightHitTestRef.current.set(page, entries || []);
+  }, []);
+
+  // Paints saved highlights over the Reading-mode text. The PDF page components paint
+  // their own layers (they know when the text layer is ready); Reading mode is rendered
+  // inline here, so its overlay is refreshed from this effect. Showing or hiding the
+  // chrome changes the surface's top padding (42px vs ~18px), which reflows the text, so
+  // the marks must be re-measured whenever readerChromeVisible changes.
+  useLayoutEffect(() => {
+    if (readerMode !== 'text' || !documentHandle) return;
+    const surface = readerDocumentRef.current?.querySelector('.reader-text');
+    paintHighlightLayer({
+      root: surface,
+      layer: readingHighlightLayerRef.current,
+      base: surface,
+      highlights: pageHighlights,
+      onMeasure: entries => measurePageHighlights(pageNumber, entries)
+    });
+  }, [readerMode, documentHandle, pageText, pageHighlights, readerTextZoom, readerTextTone, pageNumber, readerChromeVisible, measurePageHighlights]);
 
   const loadBooks = useCallback(async () => {
     if (!supabase || !authUser) { setBooks([]); setFolders([]); return; }
@@ -1766,6 +2117,133 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (saved) setBookmarkPendingRemoval(null);
   }, [bookmarkPendingRemoval, saveBookmark]);
 
+  const loadHighlights = useCallback(async (bookId) => {
+    if (!supabase || !authUser || !bookId) { setHighlights([]); return; }
+    const { data, error: loadError } = await supabase.from('user_book_highlights').select('id,book_id,page,color,text,occurrence').eq('book_id', bookId);
+    if (loadError) {
+      // A project without the highlight migration keeps opening books; it just shows no
+      // saved marks instead of failing the whole reader.
+      if (loadError.code !== 'PGRST205') setError(friendlyError(loadError));
+      setHighlights([]);
+      return;
+    }
+    setHighlights(data || []);
+  }, [authUser]);
+
+  const insertHighlight = useCallback(async ({ bookId, page, color, text, occurrence }) => {
+    if (!supabase || !authUser || !bookId) return;
+    setHighlightSaving(true);
+    setError('');
+    const { data, error: insertError } = await supabase.from('user_book_highlights').insert({ book_id: bookId, page, color, text, occurrence }).select('id,book_id,page,color,text,occurrence').single();
+    setHighlightSaving(false);
+    if (insertError) {
+      if (insertError.code === 'PGRST205' || /user_book_highlights/.test(String(insertError.message || ''))) {
+        setError('Highlights are not enabled in Supabase yet. Run supabase/migrations/202612080006_user_book_highlights.sql in the Supabase SQL Editor, then try again.');
+      } else setError(friendlyError(insertError));
+      return;
+    }
+    setHighlights(current => [...current, data]);
+  }, [authUser]);
+
+  const updateHighlightColor = useCallback(async (id, color) => {
+    if (!supabase || !authUser || !id) return;
+    const previousColor = highlights.find(item => item.id === id)?.color ?? null;
+    setHighlights(current => current.map(item => item.id === id ? { ...item, color } : item));
+    const { error: updateError } = await supabase.from('user_book_highlights').update({ color }).eq('id', id);
+    if (updateError) {
+      if (previousColor) setHighlights(current => current.map(item => item.id === id ? { ...item, color: previousColor } : item));
+      setError(friendlyError(updateError));
+    }
+  }, [authUser, highlights]);
+
+  const removeHighlight = useCallback(async (id) => {
+    if (!supabase || !authUser || !id) return;
+    const removed = highlights.find(item => item.id === id) || null;
+    setHighlights(current => current.filter(item => item.id !== id));
+    const { error: deleteError } = await supabase.from('user_book_highlights').delete().eq('id', id);
+    if (deleteError) {
+      if (removed) setHighlights(current => [...current, removed]);
+      setError(friendlyError(deleteError));
+    }
+  }, [authUser, highlights]);
+
+  // Saves a word/sentence highlight in the chosen colour. Used both by the pin tool
+  // (a tap marks the word or sentence under the finger) and by the floating pill shown
+  // over a drag selection; anchor is the { text, occurrence, page } mark to paint.
+  const applyHighlight = useCallback(async (anchor, color) => {
+    const bookId = documentHandle?.book?.id;
+    if (!anchor?.text || !bookId || highlightSaving) return;
+    const page = anchor.page > 0 ? anchor.page : pageNumberRef.current;
+    await insertHighlight({ bookId, page, color, text: anchor.text, occurrence: anchor.occurrence });
+  }, [documentHandle?.book?.id, highlightSaving, insertHighlight]);
+
+  // Commits the current drag selection as a highlight and closes the floating pill.
+  function commitSelectionHighlight(color) {
+    const anchor = selectionHighlight;
+    window.getSelection?.()?.removeAllRanges();
+    setSelectionHighlight(null);
+    applyHighlight(anchor, color);
+  }
+
+  // The pill's Define button hands the selected word to the reader dictionary.
+  function defineSelection() {
+    const anchor = selectionHighlight;
+    const selection = window.getSelection?.();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (!anchor?.text || !range) return;
+    highlightToolbarSuppressRef.current = Date.now() + 900;
+    setSelectionHighlight(null);
+    showWordDefinition(anchor.text, range.getBoundingClientRect());
+  }
+
+  // Floats the pill above the selected text, kept inside the viewport.
+  function highlightToolbarStyle(position) {
+    const half = 116;
+    const x = Math.min(Math.max(position?.x ?? window.innerWidth / 2, half), window.innerWidth - half);
+    const y = Math.max((position?.y ?? 0) - 52, 8);
+    return { left: `${x}px`, top: `${y}px`, transform: 'translateX(-50%)' };
+  }
+
+  // Finds the highlight under a tap by matching the point against the painted boxes.
+  function highlightAtPoint(x, y, surface) {
+    const host = surface.closest?.('[data-page]') || surface;
+    const page = Number(host.dataset?.page) || pageNumber;
+    const entries = highlightHitTestRef.current.get(page) || [];
+    if (!entries.length) return null;
+    const rect = host.getBoundingClientRect();
+    const localX = x - rect.left - (host.clientLeft || 0) + (host.scrollLeft || 0);
+    const localY = y - rect.top - (host.clientTop || 0) + (host.scrollTop || 0);
+    for (const entry of entries) {
+      if (entry.rects.some(box => localX >= box.left && localX <= box.left + box.width && localY >= box.top && localY <= box.top + box.height)) {
+        return { id: entry.id, color: entry.color, page };
+      }
+    }
+    return null;
+  }
+
+  // Marks the word under a viewport point. Used by the long-press/right-click paths where
+  // the event target is not the text surface itself.
+  function highlightWordAtPoint(x, y) {
+    const element = document.elementFromPoint?.(x, y);
+    const surface = element?.closest?.('.reader-text, .reader-pdf-text-layer') || null;
+    if (!surface) return;
+    const anchor = highlightAnchorFromPoint(surface, x, y, 'word');
+    if (anchor) applyHighlight(anchor, highlightColor);
+  }
+
+  // Anchors the recolor/remove menu under the tapped mark, flipping above it when the tap
+  // is near the bottom of the screen.
+  function highlightMenuStyle(position) {
+    const edge = 10;
+    const left = Math.max(edge, Math.min(position.x - 24, window.innerWidth - edge - 208));
+    const placeAbove = position.y > 150;
+    return {
+      left: `${Math.max(edge, left)}px`,
+      top: placeAbove ? `${position.y - 10}px` : `${position.y + 10}px`,
+      transform: placeAbove ? 'translateY(-100%)' : 'none'
+    };
+  }
+
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
     const savedProgress = readStoredReaderProgress();
@@ -1784,6 +2262,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderControlsInteracted(false);
     setDocumentHandle(null);
     setPageText('');
+    setHighlights([]);
+    setHighlightMenu(null);
+    setSelectionHighlight(null);
+    setHighlightMode(false);
+    setHighlightPaletteOpen(false);
+    highlightHitTestRef.current.clear();
     setOpeningBook({ ...book, openingPage: startPage });
     onReaderOpenChange?.(true);
     try {
@@ -1796,6 +2280,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setDocumentHandle({ pdf, book });
       setSelectedId(book.id);
       setReaderMode(startMode === 'text' ? 'text' : 'pdf');
+      loadHighlights(book.id);
       await readPage(pdf, startPage);
       if (startMode === 'text') {
         await new Promise(resolve => window.requestAnimationFrame(() => resolve()));
@@ -1968,6 +2453,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderControlsOpen(false);
     setDocumentHandle(null);
     setPageText('');
+    setHighlights([]);
+    setHighlightMenu(null);
+    setSelectionHighlight(null);
+    setHighlightMode(false);
+    setHighlightPaletteOpen(false);
+    highlightHitTestRef.current.clear();
     setReaderConversation([]);
     setAssistantSheetOpen(false);
     setReaderAssistantError('');
@@ -2241,6 +2732,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function lookupWordAtPoint(x, y) {
+    // While the pin highlighter is on the dictionary is off, so a tap, long-press or
+    // right-click marks the word under the point instead of opening a definition.
+    if (highlightMode) { highlightWordAtPoint(x, y); return; }
+    // The dictionary card and the highlight pill both hang off a selection, so a lookup
+    // dismisses the pill and suppresses it until the lookup's own selection settles.
+    highlightToolbarSuppressRef.current = Date.now() + 900;
+    setSelectionHighlight(null);
     const selection = window.getSelection?.();
     const selectedWord = selection?.toString().trim();
     const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -2283,6 +2781,26 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       return;
     }
     if (Date.now() < ignoreReaderClickUntilRef.current) return;
+    // A tap on an existing highlight opens its recolor/remove menu instead of toggling
+    // the reader chrome, as long as the reader is not selecting text.
+    const hitSurface = event.target.closest?.('.reader-text, .reader-pdf-text-layer');
+    if (hitSurface && !window.getSelection?.()?.toString()) {
+      const pressedHighlight = highlightAtPoint(event.clientX, event.clientY, hitSurface);
+      if (pressedHighlight) {
+        readerLastTapRef.current = null;
+        setHighlightMenu({ ...pressedHighlight, position: { x: event.clientX, y: event.clientY } });
+        return;
+      }
+    }
+    // With the pin highlighter on the dictionary is disabled: a tap marks the word under
+    // the finger in the chosen colour and the user can keep tapping to mark as many as
+    // they like. Taps landing in the gaps between words are ignored.
+    if (hitSurface && highlightMode) {
+      readerLastTapRef.current = null;
+      const anchor = highlightAnchorFromPoint(hitSurface, event.clientX, event.clientY, 'word');
+      if (anchor) applyHighlight(anchor, highlightColor);
+      return;
+    }
     const now = Date.now();
     const previousTap = readerLastTapRef.current;
     const isQuickRepeat = previousTap && now - previousTap.time < 360 && Math.hypot(event.clientX - previousTap.x, event.clientY - previousTap.y) < 32;
@@ -2477,6 +2995,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
               <div className="reader-document-actions">
                 <button className={`reader-bookmark-toggle${isOnBookmarkedPage ? ' is-active' : ''}`} type="button" aria-pressed={isOnBookmarkedPage} aria-label={isOnBookmarkedPage ? `Remove bookmark on page ${pageNumber}` : `Bookmark page ${pageNumber}`} title={isOnBookmarkedPage ? 'Remove bookmark' : bookmarkedPage ? `Move bookmark to page ${pageNumber}` : 'Bookmark this page'} disabled={bookmarkSaving} onClick={toggleBookmark}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4V5a1 1 0 0 1 1-1Z"/></svg></button>
+                <button className={`reader-highlight-toggle${highlightMode ? ' is-active' : ''}`} type="button" aria-pressed={highlightMode} aria-haspopup="true" aria-expanded={highlightPaletteOpen} aria-label={highlightMode ? 'Turn off highlighter' : 'Highlighter'} title={highlightMode ? 'Turn off highlighter' : 'Highlighter'} onClick={() => { setSelectionHighlight(null); setHighlightMenu(null); setHighlightMode(mode => { const next = !mode; setHighlightPaletteOpen(next); return next; }); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3.5h6"/><path d="M10 3.5v5.4l-2.7 3.4a1 1 0 0 0 .8 1.6h7.8a1 1 0 0 0 .8-1.6L14 8.9V3.5"/><path d="M12 14v6.5"/></svg></button>
+                {highlightPaletteOpen && <div className="reader-highlight-palette" role="group" aria-label="Highlighter settings">
+                  <span className="reader-highlight-palette-title">Highlight colour</span>
+                  <div className="reader-highlight-palette-colors">
+                    {HIGHLIGHT_COLORS.map(([id, label, swatch]) => <button key={id} type="button" className={`reader-highlight-palette-color${highlightColor === id ? ' is-active' : ''}`} style={{ '--highlight-swatch': swatch }} aria-pressed={highlightColor === id} aria-label={label} title={label} onClick={() => setHighlightColor(id)} />)}
+                  </div>
+                  <p className="reader-highlight-palette-hint">Tap or long-press words to highlight them. Tap the pin again to stop.</p>
+                </div>}
                 <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
               </div>
             </header>
@@ -2513,8 +3039,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </section>}
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} />)}</div>
-            : <div className="reader-text" role="region" tabIndex={0} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks text={pageText} /> : 'No selectable text was found on this page.'}</div>}
+            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} highlights={highlights} onHighlightsMeasured={measurePageHighlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} highlights={highlights} onHighlightsMeasured={measurePageHighlights} />)}</div>
+            : <div className="reader-text" role="region" tabIndex={0} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite"><div className="reader-highlight-layer" ref={readingHighlightLayerRef} aria-hidden="true" /><div className="reader-text-content">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks text={pageText} /> : 'No selectable text was found on this page.'}</div></div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>
@@ -2566,6 +3092,24 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           const active = dictionarySources.includes(source.id);
           return <button key={source.id} type="button" role="option" aria-selected={active} className={active ? 'is-active' : ''} onClick={() => toggleDictionarySource(source.id)}><span className="reader-dictionary-menu-check" aria-hidden="true">{active ? '✓' : ''}</span>{source.label}</button>;
         })}
+      </div>,
+      document.body
+    )}
+    {selectionHighlight && createPortal(
+      <div className="reader-highlight-toolbar" role="toolbar" aria-label="Highlight selection" style={highlightToolbarStyle(selectionHighlight.position)}>
+        {HIGHLIGHT_COLORS.map(([id, label, swatch]) => <button key={id} type="button" className="reader-highlight-swatch" style={{ '--highlight-swatch': swatch }} aria-label={`Highlight ${label}`} title={label} disabled={highlightSaving} onMouseDown={event => event.preventDefault()} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); commitSelectionHighlight(id); }} />)}
+        <button type="button" className="reader-highlight-toolbar-define" onMouseDown={event => event.preventDefault()} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); defineSelection(); }}>Define</button>
+      </div>,
+      document.body
+    )}
+    {highlightMenu && createPortal(
+      <div className="reader-highlight-menu-layer" role="presentation" onPointerDown={event => { if (event.target === event.currentTarget) setHighlightMenu(null); }}>
+        <div className="reader-highlight-menu" role="menu" aria-label="Highlight options" style={highlightMenuStyle(highlightMenu.position)}>
+          <div className="reader-highlight-menu-colors" role="group" aria-label="Highlight colour">
+            {HIGHLIGHT_COLORS.map(([id, label, swatch]) => <button key={id} type="button" className={`reader-highlight-menu-color${highlightMenu.color === id ? ' is-active' : ''}`} style={{ '--highlight-swatch': swatch }} aria-pressed={highlightMenu.color === id} aria-label={`Change to ${label}`} title={label} onClick={() => { updateHighlightColor(highlightMenu.id, id); setHighlightMenu(null); }} />)}
+          </div>
+          <button type="button" className="reader-highlight-menu-remove" role="menuitem" onClick={() => { removeHighlight(highlightMenu.id); setHighlightMenu(null); }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Remove highlight</button>
+        </div>
       </div>,
       document.body
     )}
