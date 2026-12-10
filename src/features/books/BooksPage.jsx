@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -344,6 +344,9 @@ function friendlyError(error) {
   if (error?.code === 'PGRST204' && /bookmark_page/i.test(message)) {
     return 'Bookmarks need a Supabase database update. Run supabase/migrations/202612080005_user_book_bookmark.sql in your Supabase SQL Editor, then refresh this page.';
   }
+  if ((error?.code === 'PGRST205' || error?.code === 'PGRST204') && /user_book_highlights/i.test(message)) {
+    return 'Highlights need a Supabase database update. Run supabase/migrations/202612080006_user_book_highlights.sql in your Supabase SQL Editor, then refresh this page.';
+  }
   if (error?.code === 'PGRST205' || /could not find the table ['"]?public\.user_books/i.test(message)) {
     return 'Book storage is not set up in Supabase yet. Run supabase/migrations/202612070001_user_books.sql in your Supabase SQL Editor, then refresh this page.';
   }
@@ -561,6 +564,339 @@ function readableSurfaceFor(node) {
   return element?.closest?.('.reader-text, .reader-pdf-text-layer') || null;
 }
 
+// ---------- Reader highlights ----------
+// A highlight is stored in Supabase as the page text it covers plus which occurrence of
+// that text on the page was picked. Nothing is stored as pixel coordinates, so marks
+// survive zoom, scrolling, re-renders and switching between PDF and Reading mode.
+const HIGHLIGHT_COLORS = [
+  ['yellow', 'Yellow'],
+  ['blue', 'Blue'],
+  ['green', 'Green'],
+  ['pink', 'Pink']
+];
+const HIGHLIGHT_SWATCH_VALUES = {
+  yellow: '#f5c542',
+  blue: '#5b9dff',
+  green: '#4fbf7f',
+  pink: '#f273a8'
+};
+const HIGHLIGHT_BOX_COLORS = {
+  yellow: 'rgba(245, 197, 66, 0.4)',
+  blue: 'rgba(91, 157, 255, 0.38)',
+  green: 'rgba(79, 191, 127, 0.38)',
+  pink: 'rgba(242, 115, 168, 0.38)'
+};
+const MAX_HIGHLIGHT_CHARS = 20000;
+
+function normalizeHighlightText(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+// Canonical form used for matching: letters and numbers only, lowercased. The PDF
+// text layer and Reading mode render the same page through different pipelines
+// (raw pdf.js spans vs re-flowed, de-hyphenated, punctuation-normalized text), so
+// whitespace/punctuation/hyphenation differences must not affect whether a stored
+// highlight resolves. The DOM map is built from the same canonical characters, so
+// matches still land on real text positions in either mode.
+function canonicalHighlightText(value) {
+  return String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+// Flattens a readable surface into canonical text while remembering which DOM text
+// node and offset produced every character, so a stored highlight can be mapped back
+// to a live Range even though PDF.js splits words across many positioned spans.
+function buildSurfaceTextIndex(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.textContent) nodes.push(node);
+  }
+  let text = '';
+  const map = [];
+  for (const textNode of nodes) {
+    const raw = textNode.textContent;
+    for (let offset = 0; offset < raw.length; offset++) {
+      const character = raw[offset];
+      if (!/[\p{L}\p{N}]/u.test(character)) continue;
+      text += character.toLowerCase();
+      map.push({ node: textNode, offset });
+    }
+  }
+  return { text, map };
+}
+
+function findTextMatches(haystack, needle) {
+  const matches = [];
+  if (!needle) return matches;
+  let index = haystack.indexOf(needle);
+  while (index !== -1) {
+    matches.push({ start: index, end: index + needle.length - 1 });
+    index = haystack.indexOf(needle, index + 1);
+  }
+  return matches;
+}
+
+// True when DOM point (nodeA, offsetA) sits strictly before (nodeB, offsetB).
+function isDomPointBefore(nodeA, offsetA, nodeB, offsetB) {
+  if (nodeA === nodeB) return offsetA < offsetB;
+  return Boolean(nodeA.compareDocumentPosition(nodeB) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
+// Selection boundaries can land on an element (e.g. a pdf.js span) rather than a text
+// node; descend to the first real character position at or after that point.
+function firstTextPoint(node, offset) {
+  if (!node) return null;
+  if (node.nodeType === Node.TEXT_NODE) {
+    return { node, offset: Math.max(0, Math.min(offset, node.textContent.length)) };
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return null;
+  let current = node.childNodes[Math.min(Math.max(offset, 0), node.childNodes.length - 1)] || null;
+  while (current) {
+    if (current.nodeType === Node.TEXT_NODE) return { node: current, offset: 0 };
+    current = current.firstChild;
+  }
+  return null;
+}
+
+// Turns a live selection Range into the durable anchor stored in Supabase: the
+// normalized text plus which occurrence of it on the page this selection was.
+function highlightAnchorFromRange(surface, range) {
+  const text = normalizeHighlightText(range.toString());
+  if (!text) return null;
+  if (text.length > MAX_HIGHLIGHT_CHARS) return { tooLong: true };
+  const index = buildSurfaceTextIndex(surface);
+  if (!index.text) return null;
+  const needle = canonicalHighlightText(text);
+  if (!needle) return null;
+  const start = firstTextPoint(range.startContainer, range.startOffset);
+  if (!start) return null;
+  let occurrence = 0;
+  for (const match of findTextMatches(index.text, needle)) {
+    const point = index.map[match.start];
+    if (!point || !isDomPointBefore(point.node, point.offset, start.node, start.offset)) break;
+    occurrence += 1;
+  }
+  return { text, occurrence };
+}
+
+// Finds the stored occurrence inside a freshly built surface index and returns its
+// Range plus the match's span (used to keep wrapping order stable and to detect
+// overlaps between highlights).
+function locateSurfaceHighlight(index, highlight) {
+  const needle = canonicalHighlightText(highlight.text);
+  if (!needle) return null;
+  const match = findTextMatches(index.text, needle)[highlight.occurrence || 0];
+  if (!match) return null;
+  const first = index.map[match.start];
+  const last = index.map[match.end];
+  if (!first || !last) return null;
+  const range = document.createRange();
+  range.setStart(first.node, first.offset);
+  range.setEnd(last.node, last.offset + 1);
+  return { range, order: match.start, end: match.end };
+}
+
+// Reading mode renders plain paragraphs and headings, so highlights become real
+// <mark> elements: they reflow with the text, stay selectable and need no repaint
+// bookkeeping beyond re-running after each render. The update is incremental — only
+// newly saved highlights are wrapped and only removed ones unwrapped — so a save
+// landing while the reader is mid-selection elsewhere on the page never collapses it.
+function applyReadingHighlights(root, highlights) {
+  // Unwrap every existing mark first. Wrapping incrementally let a new range
+  // partially overlap an old mark, so extractContents cloned mark elements into
+  // other marks — nested/duplicate marks that corrupted the DOM React owns.
+  // Rebuilding from clean text makes overlaps impossible by construction.
+  root.querySelectorAll('mark.reader-hl').forEach(mark => mark.replaceWith(...mark.childNodes));
+  const wanted = (highlights || []).filter(highlight => highlight && highlight.id != null);
+  if (!wanted.length) return;
+  const index = buildSurfaceTextIndex(root);
+  if (!index.text) return;
+  const located = [];
+  wanted.forEach((highlight, seq) => {
+    const found = locateSurfaceHighlight(index, highlight);
+    if (found) located.push({ highlight, seq, ...found });
+  });
+  // A <mark> may only wrap inline content inside a single top-level block —
+  // wrapping whole <p>/heading elements would rip React's own nodes into
+  // foreign DOM. Highlights are therefore resolved into per-block "pieces" of
+  // canonical characters, newest highlight first: each piece claims its span
+  // and older overlapping highlights keep only their exclusive remainder.
+  const topLevelBlock = node => {
+    let element = node && node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    while (element && element !== root && element.parentElement !== root) element = element.parentElement;
+    return element && element !== root && element.parentElement === root ? element : null;
+  };
+  const claimed = [];
+  const pieces = [];
+  for (const item of [...located].sort((a, b) => b.seq - a.seq)) {
+    const spans = new Map();
+    for (let i = item.order; i <= item.end; i++) {
+      const point = index.map[i];
+      if (!point) continue;
+      const block = topLevelBlock(point.node);
+      if (!block) continue;
+      const span = spans.get(block) || { first: i, last: i };
+      span.last = i;
+      spans.set(block, span);
+    }
+    for (const [block, span] of spans) {
+      const taken = claimed.filter(other => other.block === block).sort((a, b) => a.first - b.first);
+      const blockPieces = [];
+      let cursor = span.first;
+      for (const other of taken) {
+        if (other.last < cursor || other.first > span.last) continue;
+        if (other.first > cursor) blockPieces.push({ first: cursor, last: Math.min(other.first - 1, span.last) });
+        cursor = Math.max(cursor, other.last + 1);
+      }
+      if (cursor <= span.last) blockPieces.push({ first: cursor, last: span.last });
+      for (const piece of blockPieces) {
+        pieces.push({ ...piece, highlight: item.highlight });
+        claimed.push({ block, first: piece.first, last: piece.last });
+      }
+    }
+  }
+  if (!pieces.length) return;
+  // Split every text node at each piece boundary BEFORE wrapping. Sequential
+  // extractContents on adjacent ranges would otherwise leave later ranges
+  // pointing at stale offsets inside split nodes. After splitting, every piece
+  // covers whole text nodes, so wraps can't disturb each other's endpoints.
+  const splits = new Map();
+  const addSplit = (node, offset) => {
+    const length = node.textContent?.length ?? 0;
+    if (!node || offset <= 0 || offset >= length) return;
+    if (!splits.has(node)) splits.set(node, new Set());
+    splits.get(node).add(offset);
+  };
+  for (const piece of pieces) {
+    const start = index.map[piece.first];
+    const endPoint = index.map[piece.last];
+    if (start) addSplit(start.node, start.offset);
+    if (endPoint) addSplit(endPoint.node, endPoint.offset + 1);
+  }
+  for (const [node, offsets] of splits) {
+    for (const offset of [...offsets].sort((a, b) => b - a)) node.splitText(offset);
+  }
+  // Canonical text is unchanged by splitting, so piece indices still line up —
+  // but the map must be rebuilt to reference the new split nodes.
+  const fresh = buildSurfaceTextIndex(root);
+  if (fresh.text !== index.text) return;
+  for (const piece of pieces) {
+    const first = fresh.map[piece.first];
+    const last = fresh.map[piece.last];
+    if (!first || !last) continue;
+    const sub = document.createRange();
+    sub.setStart(first.node, first.offset);
+    sub.setEnd(last.node, last.offset + 1);
+    const mark = document.createElement('mark');
+    mark.className = `reader-hl reader-hl-${piece.highlight.color}`;
+    mark.dataset.hlId = piece.highlight.id;
+    try {
+      mark.appendChild(sub.extractContents());
+      sub.insertNode(mark);
+    } catch {
+      // A range spanning unusual markup is simply left unhighlighted.
+    }
+  }
+  // TEMP-DEBUG: dump mark structure after each apply — remove once fixed
+  const marks = [...root.querySelectorAll('mark.reader-hl')];
+  console.log('[hl-debug] apply', JSON.stringify({
+    wanted: wanted.length,
+    marks: marks.length,
+    nested: marks.filter(m => m.querySelector('mark')).length,
+    withElements: marks.filter(m => [...m.childNodes].some(n => n.nodeType !== Node.TEXT_NODE)).length,
+    directChildren: marks.filter(m => m.parentElement === root).length,
+    sample: marks.slice(0, 3).map(m => m.outerHTML.slice(0, 160))
+  }));
+}
+
+// PDF mode cannot wrap pdf.js text-layer spans without breaking their positioning,
+// so highlights are painted as translucent boxes measured from the live text layer.
+// The boxes live in a zero-interaction overlay and are re-measured after every
+// render, so zoom and page changes stay aligned automatically.
+function paintPdfHighlights(layer, textContainer, highlights, page, hitSink, zoom = 1) {
+  if (!layer) return;
+  layer.replaceChildren();
+  const cached = hitSink?.get(page) || null;
+  hitSink?.delete(page);
+  if (!highlights?.length) return;
+  const layerRect = layer.getBoundingClientRect();
+  if (!layerRect.width || !layerRect.height) return;
+  const colorFor = new Map(highlights.map(item => [String(item.id), item.color]));
+  const index = textContainer ? buildSurfaceTextIndex(textContainer) : null;
+  if (!index?.text) {
+    // The text layer is not ready yet (page flip, zoom, scroll-back). Repaint the
+    // last measured boxes so highlights don't blink out while pdf.js re-renders;
+    // they are re-measured precisely as soon as the new text layer lands.
+    if (cached && cached.zoom === zoom) {
+      for (const entry of cached.entries) {
+        const color = colorFor.get(String(entry.id));
+        if (!color) continue;
+        for (const rect of entry.rects) {
+          const box = document.createElement('span');
+          box.className = `reader-hl-box reader-hl-box-${color}`;
+          box.style.left = `${rect.left}px`;
+          box.style.top = `${rect.top}px`;
+          box.style.width = `${rect.width}px`;
+          box.style.height = `${rect.height}px`;
+          layer.appendChild(box);
+        }
+      }
+      hitSink?.set(page, cached);
+    }
+    return;
+  }
+  const entries = [];
+  for (const highlight of highlights) {
+    const found = locateSurfaceHighlight(index, highlight);
+    if (!found) continue;
+    // pdf.js splits a line into many positioned spans and whitespace-only runs
+    // produce no client rect at all, so painting rects verbatim leaves gaps
+    // between words. Merge every fragment sharing a line into one box that spans
+    // the full width — the highlight reads as a uniform bar and hit-testing
+    // covers the spaces too.
+    const fragments = [...found.range.getClientRects()]
+      .filter(rect => rect.width > 0.5 && rect.height > 0.5)
+      .map(rect => ({
+        left: rect.left - layerRect.left,
+        top: rect.top - layerRect.top,
+        right: rect.right - layerRect.left,
+        bottom: rect.bottom - layerRect.top
+      }))
+      .sort((a, b) => a.top - b.top || a.left - b.left);
+    const lines = [];
+    for (const fragment of fragments) {
+      const line = lines.find(candidate => {
+        const overlap = Math.min(candidate.bottom, fragment.bottom) - Math.max(candidate.top, fragment.top);
+        const lineHeight = Math.min(candidate.bottom - candidate.top, fragment.bottom - fragment.top);
+        // Same visual line, and close enough horizontally to be word spacing rather
+        // than a column gutter (which scales with the text, not the zoom level).
+        return overlap > lineHeight * 0.5 && fragment.left <= candidate.right + lineHeight * 3;
+      });
+      if (line) {
+        line.left = Math.min(line.left, fragment.left);
+        line.top = Math.min(line.top, fragment.top);
+        line.right = Math.max(line.right, fragment.right);
+        line.bottom = Math.max(line.bottom, fragment.bottom);
+      } else {
+        lines.push({ ...fragment });
+      }
+    }
+    const rects = [];
+    for (const line of lines) {
+      const box = document.createElement('span');
+      box.className = `reader-hl-box reader-hl-box-${highlight.color}`;
+      box.style.left = `${line.left}px`;
+      box.style.top = `${line.top}px`;
+      box.style.width = `${line.right - line.left}px`;
+      box.style.height = `${line.bottom - line.top}px`;
+      layer.appendChild(box);
+      rects.push({ left: line.left, top: line.top, width: line.right - line.left, height: line.bottom - line.top });
+    }
+    if (rects.length) entries.push({ id: highlight.id, rects });
+  }
+  if (entries.length) hitSink?.set(page, { zoom, entries });
+}
+
 function ReaderTextBlocks({ text }) {
   const blocks = parseReaderBlocks(text);
   if (!blocks.length) return null;
@@ -572,13 +908,18 @@ function ReaderTextBlocks({ text }) {
   });
 }
 
-function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory }) {
+function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory, decorateLayer, decorateData }) {
   const stageRef = useRef(null);
   const pageFrameRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
+  const highlightLayerRef = useRef(null);
   const stageScrollWidthRef = useRef(0);
+  // Identifies the page/zoom/width the text layer currently holds, so highlights can
+  // be repainted from the measured-rect cache while the next page is still rendering.
+  const renderedKeyRef = useRef('');
   const [stageWidth, setStageWidth] = useState(0);
+  const [layerTick, setLayerTick] = useState(0);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -622,28 +963,36 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory }
         const renderContext = renderCanvas.getContext('2d', { alpha: false });
         renderContext.fillStyle = '#ffffff';
         renderContext.fillRect(0, 0, renderCanvas.width, renderCanvas.height);
+        // Size the frame and canvas CSS box up front (bitmap untouched) so the
+        // highlight layer has real geometry while the page is still rendering.
+        const cssWidth = renderCanvas.width / pixelRatio;
+        const cssHeight = renderCanvas.height / pixelRatio;
+        frame.style.width = `${cssWidth}px`;
+        frame.style.height = `${cssHeight}px`;
+        canvasRef.current.style.width = `${cssWidth}px`;
+        canvasRef.current.style.height = `${cssHeight}px`;
         renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
         const textContent = await page.getTextContent();
         if (cancelled) return;
         textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container: textLayerContainer, viewport });
-        await Promise.all([renderTask.promise, textLayer.render()]);
+        const textReady = textLayer.render();
+        // Highlights only need the text layer, which usually lands well before the
+        // canvas — paint them immediately instead of waiting for the full render.
+        textReady.then(() => { if (!cancelled) decorateLayer?.(textLayerContainer, pageNumber); });
+        await Promise.all([renderTask.promise, textReady]);
         if (!cancelled && canvasRef.current && pageFrameRef.current) {
           const visibleCanvas = canvasRef.current;
-          const cssWidth = renderCanvas.width / pixelRatio;
-          const cssHeight = renderCanvas.height / pixelRatio;
-          frame.style.width = `${cssWidth}px`;
-          frame.style.height = `${cssHeight}px`;
           // Only resize the visible canvas when its resolution changes; resizing clears
           // the bitmap, so a redundant resize would flicker during zoom.
           if (visibleCanvas.width !== renderCanvas.width || visibleCanvas.height !== renderCanvas.height) {
             visibleCanvas.width = renderCanvas.width;
             visibleCanvas.height = renderCanvas.height;
           }
-          visibleCanvas.style.width = `${cssWidth}px`;
-          visibleCanvas.style.height = `${cssHeight}px`;
           // The visible context keeps an alpha channel (its white CSS background shows
           // through), so a cleared frame reads as white paper instead of opaque black.
           visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
+          renderedKeyRef.current = `${pageNumber}|${zoom}|${stageWidth}`;
+          setLayerTick(tick => tick + 1);
           // Keep the page horizontally centred so zooming (or returning from Reading
           // mode) never drifts it to one side.
           const stage = stageRef.current;
@@ -668,16 +1017,34 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory }
       }
     })();
     return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
-  }, [pdf, pageNumber, stageWidth, zoom, onRendered]);
+  }, [pdf, pageNumber, stageWidth, zoom, onRendered, decorateLayer]);
 
-  return <div className="reader-pdf-stage" ref={stageRef} onScroll={() => { const el = stageRef.current; if (el && scrollMemory?.current && el.scrollWidth > 0) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth; }} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /></div></div>;
+  // Re-measure highlight boxes whenever the text layer finishes rendering or the
+  // saved highlights for this book change. While the layer still holds a different
+  // page (mid-flip), paint the cached boxes instead so highlights never blink out.
+  // useLayoutEffect keeps this ahead of the paint — a passive effect would let the
+  // empty layer show for a frame while pdf.js is busy rendering.
+  useLayoutEffect(() => {
+    if (!decorateLayer) return;
+    if (renderedKeyRef.current !== `${pageNumber}|${zoom}|${stageWidth}`) {
+      decorateLayer(null, pageNumber);
+      return;
+    }
+    if (!layerTick) return;
+    decorateLayer(textLayerRef.current, pageNumber);
+  }, [layerTick, decorateLayer, decorateData, pageNumber, zoom, stageWidth]);
+
+  return <div className="reader-pdf-stage" ref={stageRef} onScroll={() => { const el = stageRef.current; if (el && scrollMemory?.current && el.scrollWidth > 0) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth; }} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone} data-page={pageNumber}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /><div className="reader-highlight-layer" ref={highlightLayerRef} data-page={pageNumber} aria-hidden="true" /></div></div>;
 }
 
-function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
+function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, decorateLayer, decorateData }) {
   const holderRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
+  const highlightLayerRef = useRef(null);
   const [visible, setVisible] = useState(false);
+  const [layerTick, setLayerTick] = useState(0);
+  const renderedKeyRef = useRef('');
 
   useEffect(() => {
     const holder = holderRef.current;
@@ -697,6 +1064,7 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
     if (!visible) {
       if (canvas && canvas.width) { canvas.width = 0; canvas.height = 0; }
       if (textLayerContainer) textLayerContainer.replaceChildren();
+      highlightLayerRef.current?.replaceChildren();
       return undefined;
     }
     if (!pdf || !width || !canvas || !textLayerContainer) return undefined;
@@ -728,7 +1096,11 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
         const textContent = await page.getTextContent();
         if (cancelled) return;
         textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container, viewport });
-        await Promise.all([renderTask.promise, textLayer.render()]);
+        const textReady = textLayer.render();
+        // Same early paint as the single-page view: highlights need only the text
+        // layer, which lands before the canvas finishes rasterizing.
+        textReady.then(() => { if (!cancelled) decorateLayer?.(container, pageNumber); });
+        await Promise.all([renderTask.promise, textReady]);
         if (cancelled || !canvasRef.current) return;
         const visibleCanvas = canvasRef.current;
         // Only resize the visible canvas when its resolution changes; resizing clears
@@ -744,6 +1116,8 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
         // The visible context keeps an alpha channel (its white CSS background shows
         // through), so a cleared frame reads as white paper instead of opaque black.
         visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
+        renderedKeyRef.current = `${pageNumber}|${width}`;
+        setLayerTick(tick => tick + 1);
         onRendered?.();
       } catch (error) {
         if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
@@ -753,12 +1127,26 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered }) {
       }
     })();
     return () => { cancelled = true; renderTask?.cancel(); textLayer?.cancel(); };
-  }, [visible, pdf, pageNumber, width, onRendered]);
+  }, [visible, pdf, pageNumber, width, onRendered, decorateLayer]);
 
-  return <div className="reader-pdf-scroll-page" ref={holderRef} data-pdf-tone={tone} style={{ width: `${width}px`, aspectRatio: String(aspect) }} aria-label={`PDF page ${pageNumber}`}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label={`Selectable text for page ${pageNumber}`} /></div>;
+  // Repaint this page's highlight boxes after each render and whenever the book's
+  // saved highlights change while the page is on screen. While the text layer still
+  // holds a different page/width, paint the cached boxes so highlights don't blink.
+  // useLayoutEffect keeps this ahead of the paint for the same reason as above.
+  useLayoutEffect(() => {
+    if (!decorateLayer || !visible) return;
+    if (renderedKeyRef.current !== `${pageNumber}|${width}`) {
+      decorateLayer(null, pageNumber);
+      return;
+    }
+    if (!layerTick) return;
+    decorateLayer(textLayerRef.current, pageNumber);
+  }, [visible, layerTick, decorateLayer, decorateData, pageNumber, width]);
+
+  return <div className="reader-pdf-scroll-page" ref={holderRef} data-pdf-tone={tone} data-page={pageNumber} style={{ width: `${width}px`, aspectRatio: String(aspect) }} aria-label={`PDF page ${pageNumber}`}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label={`Selectable text for page ${pageNumber}`} /><div className="reader-highlight-layer" ref={highlightLayerRef} data-page={pageNumber} aria-hidden="true" /></div>;
 }
 
-function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, scrollMemory }) {
+function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, scrollMemory, decorateLayer, decorateData }) {
   const scrollRef = useRef(null);
   const [width, setWidth] = useState(0);
   const [aspect, setAspect] = useState(8.5 / 11);
@@ -832,7 +1220,7 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, 
     scrollWidthRef.current = el.scrollWidth;
   }, [pageWidth, width, scrollMemory]);
 
-  return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} />)}</div>;
+  return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} decorateLayer={decorateLayer} decorateData={decorateData} />)}</div>;
 }
 
 const BOOK_COVER_CACHE = new Map();
@@ -927,6 +1315,30 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [documentHandle, setDocumentHandle] = useState(null);
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
   const [bookmarkPendingRemoval, setBookmarkPendingRemoval] = useState(null);
+  // Saved highlights for the open book, the armed highlighter state, and the floating
+  // recolor/remove menu shown when an existing mark is tapped.
+  const [highlights, setHighlights] = useState([]);
+  const [highlightMode, setHighlightMode] = useState(false);
+  const [highlightColor, setHighlightColor] = useState('yellow');
+  const [highlightMenu, setHighlightMenu] = useState(null);
+  const [highlightToast, setHighlightToast] = useState('');
+  const [highlightToastClosing, setHighlightToastClosing] = useState(false);
+  const highlightsRef = useRef([]);
+  const highlightModeRef = useRef(false);
+  const pdfHighlightRectsRef = useRef(new Map());
+  const pdfZoomRef = useRef(1);
+  const highlightToastTimerRef = useRef(0);
+  const highlightPointerDownRef = useRef(false);
+  const highlightPointerStartRef = useRef(null);
+  // True when the current press travelled far enough to be a drag (handle pull or
+  // text-selection swipe) rather than a tap. The click that trails a drag must not
+  // re-pick a word, or it would collapse the range the reader just adjusted.
+  const highlightDragGestureRef = useRef(false);
+  // Last time the armed selection visibly changed. Native handle drags adjust the
+  // selection without dispatching pointermove to the page, so the click that trails
+  // a handle release cannot be detected by distance — but it always lands within a
+  // few hundred ms of the selection's last change.
+  const highlightSelectionStampRef = useRef(0);
   const [readerMode, setReaderMode] = useState('pdf');
   const [pdfScroll, setPdfScroll] = useState(false);
   const [pdfTone, setPdfTone] = useState('original');
@@ -1191,6 +1603,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   useEffect(() => {
     const updateForSelection = () => {
+      // While the highlighter is armed, selections are meant for marking text.
+      if (highlightModeRef.current) return;
       const selection = window.getSelection?.();
       const selectedText = selection?.toString().trim();
       const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -1274,13 +1688,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     };
   }, [documentHandle, readerChromeVisible, readerQuestionFocused, readerMode]);
 
-  // Each page (and each view mode) starts from the top so the reader always
-  // lands on the page heading instead of keeping the previous scroll position.
+  // PDF stage scroll resets on each page/mode change. The Reading-mode surface is
+  // reset by its own layout effect once the new page's text renders.
   useLayoutEffect(() => {
     const layout = readerDocumentRef.current;
     if (!layout) return;
-    const readingSurface = layout.querySelector('.reader-text');
-    if (readingSurface) readingSurface.scrollTop = 0;
     const pdfStage = layout.querySelector('.reader-pdf-stage');
     if (pdfStage) pdfStage.scrollTop = 0;
   }, [pageNumber, readerMode]);
@@ -1615,6 +2027,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       background: mode === 'pdf' ? pdfPageBackground : (getComputedStyle(page).backgroundColor === 'rgba(0, 0, 0, 0)' ? 'var(--bg)' : getComputedStyle(page).backgroundColor)
     });
 
+    let flipClone = null;
     if (mode === 'pdf') {
       const sourceCanvas = page.querySelector('canvas');
       if (!sourceCanvas) return;
@@ -1627,17 +2040,43 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       image.src = snapshot.toDataURL('image/jpeg', 0.9);
       Object.assign(image.style, { width: '100%', height: '100%', display: 'block', filter: pdfToneFilter });
       front.append(image);
+      // The snapshot only captures the canvas — the highlight boxes are DOM
+      // elements, so without this they would vanish for the whole flip animation.
+      // Clone the layer inside a tone scope so the dark/gray/sepia overrides apply.
+      const highlightLayer = page.querySelector('.reader-highlight-layer');
+      if (highlightLayer?.childElementCount) {
+        const toneScope = document.createElement('div');
+        toneScope.setAttribute('data-pdf-tone', tone);
+        Object.assign(toneScope.style, { position: 'absolute', inset: '0', pointerEvents: 'none' });
+        const layerClone = highlightLayer.cloneNode(true);
+        layerClone.removeAttribute('data-page');
+        toneScope.append(layerClone);
+        front.append(toneScope);
+      }
     } else {
       const clone = page.cloneNode(true);
-      const computed = getComputedStyle(page);
-      Object.assign(clone.style, {
-        position: 'absolute', inset: '0', width: '100%', height: '100%', minHeight: '0', maxHeight: 'none',
-        margin: '0', overflow: 'hidden', boxSizing: 'border-box', padding: computed.padding,
-        font: computed.font, lineHeight: computed.lineHeight, color: computed.color,
-        background: computed.backgroundColor, whiteSpace: computed.whiteSpace, overflowWrap: computed.overflowWrap
+      // The clone leaves the reader subtree, so ancestor-dependent rules (the
+      // zoom-aware font-size, chrome-state padding, block spacing) would stop
+      // applying and the text would wrap differently mid-flip. Rebuild the real
+      // ancestor chain around it — .reader-open-layout's state classes plus the
+      // .reader-document/.reader-document-full article — so every rule resolves
+      // exactly as it does on the live page.
+      const scope = document.createElement('div');
+      scope.className = reader.className;
+      Object.assign(scope.style, {
+        position: 'absolute', inset: '0', height: 'auto', minHeight: '0',
+        display: 'flex', flexDirection: 'column', overflow: 'hidden'
       });
-      clone.scrollTop = page.scrollTop;
-      front.append(clone);
+      const article = document.createElement('article');
+      article.className = 'reader-document reader-document-full';
+      Object.assign(article.style, {
+        flex: '1', minHeight: '0', display: 'flex', flexDirection: 'column',
+        overflow: 'hidden', width: '100%', padding: '0', border: '0', borderRadius: '0'
+      });
+      scope.append(article);
+      article.append(clone);
+      front.append(scope);
+      flipClone = clone;
     }
 
     const back = document.createElement('div');
@@ -1651,6 +2090,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     sheet.append(front, back);
     viewport.append(sheet);
     document.body.append(viewport);
+    // cloneNode does not carry scroll position, and scrollTop is a no-op on a
+    // detached element — set it only once the clone is laid out, or the flip
+    // sheet would show the top of the page instead of where the reader was.
+    if (flipClone) {
+      flipClone.scrollTop = page.scrollTop;
+      void flipClone.scrollHeight;
+      // TEMP-DEBUG: remove after diagnosing bottom-flip shift
+      console.log('[flipdbg] src', JSON.stringify({ st: page.scrollTop, sh: page.scrollHeight, ch: page.clientHeight, top: Math.round(pageRect.top), h: Math.round(pageRect.height), clipTop, clipBottom }));
+      console.log('[flipdbg] cln', JSON.stringify({ st: flipClone.scrollTop, sh: flipClone.scrollHeight, ch: flipClone.clientHeight }));
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        console.log('[flipdbg] live+2f', JSON.stringify({ st: page.scrollTop, sh: page.scrollHeight, ch: page.clientHeight, len: page.textContent.length }));
+      }));
+    }
 
     const forward = direction === 'forward';
     const animation = sheet.animate([
@@ -1766,6 +2218,316 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (saved) setBookmarkPendingRemoval(null);
   }, [bookmarkPendingRemoval, saveBookmark]);
 
+  // ---------- Reader highlights ----------
+  highlightsRef.current = highlights;
+  highlightModeRef.current = highlightMode;
+  pdfZoomRef.current = pdfZoom;
+
+  function showHighlightToast(message) {
+    window.clearTimeout(highlightToastTimerRef.current);
+    setHighlightToastClosing(false);
+    setHighlightToast(message);
+    highlightToastTimerRef.current = window.setTimeout(hideHighlightToast, 1600);
+  }
+
+  // Toastra fades out before unmounting so it never just blinks away — matching the
+  // dictionary menu's close animation elsewhere in the reader.
+  function hideHighlightToast() {
+    window.clearTimeout(highlightToastTimerRef.current);
+    setHighlightToastClosing(true);
+    highlightToastTimerRef.current = window.setTimeout(() => {
+      setHighlightToast('');
+      setHighlightToastClosing(false);
+    }, 200);
+  }
+
+  const resetHighlightState = useCallback(() => {
+    setHighlights([]);
+    setHighlightMode(false);
+    setHighlightMenu(null);
+    setHighlightToast('');
+    pdfHighlightRectsRef.current.clear();
+  }, []);
+
+  // Loads every saved highlight for the open book. Rows are anchored by page text, so
+  // they are all fetched once and filtered per page on the client.
+  useEffect(() => {
+    const bookId = documentHandle?.book?.id;
+    if (!supabase || !authUser || !bookId) { setHighlights([]); return undefined; }
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase.from('user_book_highlights')
+        .select('id,book_id,page,color,text,occurrence')
+        .eq('book_id', bookId)
+        .order('created_at', { ascending: true });
+      if (cancelled) return;
+      if (error) {
+        if (error.code === 'PGRST205' || /user_book_highlights/.test(String(error.message || ''))) {
+          showHighlightToast('Highlights need a Supabase update — run supabase/migrations/202612080006_user_book_highlights.sql.');
+        } else {
+          showHighlightToast('Could not load saved highlights.');
+        }
+        setHighlights([]);
+        return;
+      }
+      setHighlights(data || []);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentHandle?.book?.id, authUser?.id]);
+
+  // The page a readable surface belongs to: pdf.js layers carry data-page, while the
+  // Reading-mode surface always shows the current page.
+  function surfacePageNumber(surface) {
+    const fromDom = Number(surface?.closest?.('[data-page]')?.getAttribute('data-page'));
+    // pageNumberRef always mirrors the visible page, so the fallback never goes stale
+    // inside long-lived event handlers.
+    return Number.isInteger(fromDom) && fromDom > 0 ? fromDom : pageNumberRef.current;
+  }
+
+  const saveHighlight = useCallback(async (range, surface, color, page) => {
+    const book = documentHandle?.book;
+    if (!supabase || !authUser || !book || !range || !surface || range.collapsed) return;
+    const anchor = highlightAnchorFromRange(surface, range);
+    if (!anchor) { showHighlightToast('Could not read that selection.'); return; }
+    if (anchor.tooLong) { showHighlightToast('That selection is too long to highlight.'); return; }
+    // Swallow the click that trails a touch selection: by the time it fires the
+    // selection may already be gone, and without this the tap would toggle the
+    // reader chrome immediately after the highlight lands.
+    ignoreReaderClickUntilRef.current = Date.now() + 500;
+    // Let the selection linger briefly so the mark appears to replace it, then
+    // collapse it. Without this a finished selection stays "stuck" and blocks the
+    // next tap from re-arming the highlighter.
+    window.setTimeout(() => {
+      if (highlightPointerDownRef.current) return;
+      const current = window.getSelection?.();
+      if (current?.rangeCount && !current.getRangeAt(0).collapsed) current.removeAllRanges();
+    }, 550);
+    const safeColor = HIGHLIGHT_COLORS.some(([value]) => value === color) ? color : 'yellow';
+    const duplicate = highlightsRef.current.find(item => item.page === page
+      && canonicalHighlightText(item.text) === canonicalHighlightText(anchor.text)
+      && item.occurrence === anchor.occurrence);
+    // The selection is deliberately left alone: in Reading mode the freshly painted
+    // <mark> replaces it in the same frame, and in PDF mode it fades naturally on the
+    // next tap. Clearing it here made the highlight feel like it "disconnected" the
+    // moment it was made, and made the trailing click toggle the reader chrome.
+    if (duplicate) {
+      await updateHighlightColorRef.current(duplicate.id, safeColor);
+      showHighlightToast('Highlight color updated.');
+      return;
+    }
+    const optimistic = { id: `pending-${Date.now()}`, book_id: book.id, page, color: safeColor, text: anchor.text, occurrence: anchor.occurrence };
+    setHighlights(current => [...current, optimistic]);
+    const { data, error } = await supabase.from('user_book_highlights')
+      .insert({ book_id: book.id, page, color: safeColor, text: anchor.text, occurrence: anchor.occurrence })
+      .select('id,book_id,page,color,text,occurrence')
+      .single();
+    if (error) {
+      setHighlights(current => current.filter(item => item.id !== optimistic.id));
+      console.log('[hl-save-error]', JSON.stringify({ code: error.code, message: error.message, details: error.details, hint: error.hint, payload: { page, color: safeColor, occurrence: anchor.occurrence, textLen: anchor.text.length } }));
+      showHighlightToast(error.code === 'PGRST205' || /user_book_highlights/.test(String(error.message || ''))
+        ? 'Highlights are not enabled in Supabase yet — run the highlights migration.'
+        : 'Could not save the highlight. Try again.');
+      return;
+    }
+    setHighlights(current => current.map(item => (item.id === optimistic.id ? data : item)));
+    showHighlightToast('Highlighted.');
+  }, [authUser, documentHandle?.book]);
+
+  async function updateHighlightColor(id, color) {
+    if (String(id).startsWith('pending-') || !HIGHLIGHT_COLORS.some(([value]) => value === color)) return;
+    const previous = highlightsRef.current.find(item => item.id === id)?.color;
+    setHighlights(current => current.map(item => (item.id === id ? { ...item, color } : item)));
+    const { error } = await supabase.from('user_book_highlights').update({ color }).eq('id', id);
+    if (error) {
+      setHighlights(current => current.map(item => (item.id === id ? { ...item, color: previous ?? item.color } : item)));
+      showHighlightToast('Could not update the highlight color.');
+    }
+  }
+  const updateHighlightColorRef = useRef(updateHighlightColor);
+  updateHighlightColorRef.current = updateHighlightColor;
+
+  async function deleteHighlight(id) {
+    if (String(id).startsWith('pending-')) return;
+    const removed = highlightsRef.current.find(item => item.id === id) || null;
+    setHighlights(current => current.filter(item => item.id !== id));
+    setHighlightMenu(null);
+    const { error } = await supabase.from('user_book_highlights').delete().eq('id', id);
+    if (error) {
+      if (removed) setHighlights(current => [...current, removed]);
+      showHighlightToast('Could not remove the highlight.');
+    } else {
+      showHighlightToast('Highlight removed.');
+    }
+  }
+
+  // Pointer state for the highlighter: a selection is only saved once the gesture
+  // that produced it has finished. Without this, pausing for a moment mid-drag saves
+  // whatever fraction of the sentence happened to be selected so far.
+  useEffect(() => {
+    const markDown = event => {
+      highlightPointerDownRef.current = true;
+      highlightPointerStartRef.current = { x: event.clientX, y: event.clientY };
+      highlightDragGestureRef.current = false;
+    };
+    const markMove = event => {
+      const start = highlightPointerStartRef.current;
+      if (start && (Math.abs(event.clientX - start.x) > 12 || Math.abs(event.clientY - start.y) > 12)) {
+        highlightDragGestureRef.current = true;
+      }
+    };
+    const markUp = () => { highlightPointerDownRef.current = false; };
+    document.addEventListener('pointerdown', markDown, true);
+    document.addEventListener('pointermove', markMove, true);
+    document.addEventListener('pointerup', markUp, true);
+    document.addEventListener('pointercancel', markUp, true);
+    return () => {
+      document.removeEventListener('pointerdown', markDown, true);
+      document.removeEventListener('pointermove', markMove, true);
+      document.removeEventListener('pointerup', markUp, true);
+      document.removeEventListener('pointercancel', markUp, true);
+    };
+  }, []);
+
+  // Distance in px from a point to the live selection's boxes (0 when inside, or
+  // Infinity when there is no selection). Native drag handles sit just outside the
+  // text rects, so gestures around them still measure small distances — anything
+  // under the guard radius is treated as part of the selection gesture and must
+  // never rebuild the range.
+  const HIGHLIGHT_PICK_GUARD_PX = 90;
+  function liveSelectionDistance(x, y) {
+    const selection = window.getSelection?.();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return Infinity;
+    let best = Infinity;
+    for (const rect of selection.getRangeAt(0).getClientRects()) {
+      const dx = Math.max(rect.left - x, 0, x - rect.right);
+      const dy = Math.max(rect.top - y, 0, y - rect.bottom);
+      best = Math.min(best, Math.hypot(dx, dy));
+    }
+    return best;
+  }
+
+  // While the highlighter is armed, a tap or long-press selects the word under the
+  // finger using the platform's own selection — the same draggers the dictionary
+  // lookup produces. Nothing is marked until Done commits whatever is selected.
+  function beginHighlightPick(x, y) {
+    const selection = window.getSelection?.();
+    const existing = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const hasLiveSelection = Boolean(existing && !existing.collapsed && readableSurfaceFor(existing.commonAncestorContainer));
+    const match = getWordAtPoint(x, y);
+    if (hasLiveSelection) {
+      // A live selection is sticky: stray clicks, re-fired long-press timers and
+      // handle-release events near it must not collapse the range the reader just
+      // stretched. Only far dead space clears it; a far word retargets the pick.
+      if (liveSelectionDistance(x, y) < HIGHLIGHT_PICK_GUARD_PX) return;
+      if (!match) {
+        selection.removeAllRanges();
+        return;
+      }
+    } else if (!match) {
+      selection?.removeAllRanges();
+      return;
+    }
+    // Re-adding an identical range would tear down and recreate the native selection,
+    // which freezes the drag handles — leave an already-correct selection alone.
+    if (existing && !existing.collapsed
+      && existing.startContainer === match.range.startContainer && existing.startOffset === match.range.startOffset
+      && existing.endContainer === match.range.endContainer && existing.endOffset === match.range.endOffset) {
+      ignoreReaderClickUntilRef.current = Date.now() + 400;
+      return;
+    }
+    selection?.removeAllRanges();
+    selection?.addRange(match.range);
+    ignoreReaderClickUntilRef.current = Date.now() + 400;
+  }
+
+  // Done commits whatever the native selection currently covers — the untouched
+  // word or the range the reader stretched with the handles — then disarms.
+  function finishHighlighting() {
+    const selection = window.getSelection?.();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const surface = readableSurfaceFor(range?.commonAncestorContainer);
+    if (range && !range.collapsed && surface) {
+      saveHighlight(range, surface, highlightColor, surfacePageNumber(surface));
+    }
+    setHighlightMode(false);
+  }
+
+  function toggleHighlightMode() {
+    const next = !highlightModeRef.current;
+    window.getSelection()?.removeAllRanges();
+    setHighlightMode(next);
+    if (next) {
+      // An open dictionary card listens for pointer/scroll events and collapses
+      // selections when they fire — it must not survive into highlight mode.
+      closeReaderDictionary();
+    }
+  }
+
+  // While armed, stamp every non-collapsed selection change so the click trailing a
+  // native handle drag can be recognised as part of the same gesture.
+  useEffect(() => {
+    if (!highlightMode) return undefined;
+    const onSelectionChange = () => {
+      const selection = window.getSelection?.();
+      if (selection && !selection.isCollapsed && selection.rangeCount) {
+        highlightSelectionStampRef.current = Date.now();
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [highlightMode]);
+
+  // A live selection anchors to DOM nodes, so it cannot survive a page, mode, or
+  // zoom change — drop it whenever the reader surface is rebuilt.
+  useEffect(() => {
+    window.getSelection()?.removeAllRanges();
+  }, [pageNumber, readerMode, pdfZoom, readerTextZoom, pdfScroll]);
+
+  // Paints saved highlights for one pdf.js page. Called by the page components after
+  // their text layer renders and whenever the highlight list changes.
+  const decoratePdfLayer = useCallback((textContainer, page) => {
+    // The layer is found by its data-page marker so it can also be painted before
+    // the text layer exists (cached-rect fallback during page flips).
+    const layer = readerDocumentRef.current?.querySelector(`.reader-highlight-layer[data-page="${page}"]`);
+    if (!layer) return;
+    paintPdfHighlights(layer, textContainer, highlightsRef.current.filter(item => item.page === page), page, pdfHighlightRectsRef.current, pdfZoomRef.current);
+  }, []);
+
+  const pageHighlights = useMemo(() => highlights.filter(item => item.page === pageNumber), [highlights, pageNumber]);
+
+  // Reading mode owns its DOM through React, so highlights are applied as real marks
+  // after each render of the page text.
+  useLayoutEffect(() => {
+    if (readerMode !== 'text' || !documentHandle || !pageText) return;
+    const surface = readerDocumentRef.current?.querySelector('.reader-text');
+    if (surface) applyReadingHighlights(surface, pageHighlights);
+  }, [readerMode, pageText, pageHighlights, documentHandle]);
+
+  // Every Reading-mode page opens at the top — the previous page's scroll depth is
+  // not carried over. The flip animation still originates from the reader's position
+  // because animatePageFlip clones the live scroll offset.
+  useLayoutEffect(() => {
+    if (readerMode !== 'text' || !documentHandle || !pageText) return;
+    const surface = readerDocumentRef.current?.querySelector('.reader-text');
+    // TEMP-DEBUG: remove after diagnosing bottom-flip shift
+    if (surface) console.log('[flipdbg] reset', JSON.stringify({ was: surface.scrollTop, len: surface.textContent.length }));
+    if (surface && surface.scrollTop !== 0) surface.scrollTop = 0;
+  }, [readerMode, pageText, documentHandle]);
+
+  // The highlight menu closes on any tap outside it; taps inside keep it open so a
+  // colour can be picked or the mark removed.
+  useEffect(() => {
+    if (!highlightMenu) return undefined;
+    const close = event => {
+      if (!event.target.closest?.('.reader-highlight-menu')) setHighlightMenu(null);
+    };
+    document.addEventListener('pointerdown', close);
+    return () => document.removeEventListener('pointerdown', close);
+  }, [highlightMenu]);
+
+  useEffect(() => () => window.clearTimeout(highlightToastTimerRef.current), []);
+
   async function openBook(book, requestedPage, requestedMode) {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
     const savedProgress = readStoredReaderProgress();
@@ -1784,6 +2546,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderControlsInteracted(false);
     setDocumentHandle(null);
     setPageText('');
+    resetHighlightState();
     setOpeningBook({ ...book, openingPage: startPage });
     onReaderOpenChange?.(true);
     try {
@@ -1925,6 +2688,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setBooks(current => current.filter(item => item.id !== book.id));
     if (selectedId === book.id) {
       setSelectedId(''); setDocumentHandle(null); setPageText(''); setReaderConversation([]);
+      resetHighlightState();
       window.clearTimeout(readerPrefetchTimer);
       ocrRequestIdRef.current += 1;
       activeBookIdRef.current = '';
@@ -1971,6 +2735,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderConversation([]);
     setAssistantSheetOpen(false);
     setReaderAssistantError('');
+    resetHighlightState();
     window.clearTimeout(readerPrefetchTimer);
     ocrRequestIdRef.current += 1;
     activeBookIdRef.current = '';
@@ -2241,6 +3006,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function lookupWordAtPoint(x, y) {
+    // While the highlighter is armed the same gestures pick text instead of looking
+    // words up, so dictionary, long-press and double-tap all route here first.
+    if (highlightModeRef.current) {
+      beginHighlightPick(x, y);
+      return;
+    }
     const selection = window.getSelection?.();
     const selectedWord = selection?.toString().trim();
     const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -2276,6 +3047,32 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setDictionaryLookup(null);
   }
 
+  // Hit-tests the painted PDF highlight boxes. Reading-mode marks are real elements
+  // and are found through the DOM instead, so this only runs in PDF mode.
+  function pdfHighlightHitTest(x, y) {
+    const viewer = readerDocumentRef.current?.querySelector('.reader-pdf-viewer');
+    if (!viewer) return null;
+    for (const [page, cached] of pdfHighlightRectsRef.current) {
+      const layer = viewer.querySelector(`.reader-highlight-layer[data-page="${page}"]`);
+      if (!layer) continue;
+      const layerRect = layer.getBoundingClientRect();
+      for (const entry of cached.entries) {
+        for (const rect of entry.rects) {
+          if (x >= layerRect.left + rect.left && x <= layerRect.left + rect.left + rect.width
+            && y >= layerRect.top + rect.top && y <= layerRect.top + rect.top + rect.height) {
+            return { id: entry.id, page, x, y };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function openHighlightMenuAt(id, x, y) {
+    window.getSelection()?.removeAllRanges();
+    setHighlightMenu({ id, x, y });
+  }
+
   function handleReadableTextClick(event) {
     if (skipChromeToggleForNextClickRef.current) {
       skipChromeToggleForNextClickRef.current = false;
@@ -2283,6 +3080,48 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       return;
     }
     if (Date.now() < ignoreReaderClickUntilRef.current) return;
+    // Tapping an existing highlight opens its colour/remove menu instead of toggling
+    // the reader chrome or triggering a dictionary lookup.
+    const tappedMark = event.target.closest?.('mark.reader-hl');
+    if (tappedMark?.dataset.hlId) {
+      ignoreReaderClickUntilRef.current = Date.now() + 450;
+      const markRect = tappedMark.getBoundingClientRect();
+      openHighlightMenuAt(tappedMark.dataset.hlId, markRect.left + markRect.width / 2, markRect.top);
+      return;
+    }
+    if (readerMode === 'pdf') {
+      const hit = pdfHighlightHitTest(event.clientX, event.clientY);
+      if (hit) {
+        ignoreReaderClickUntilRef.current = Date.now() + 450;
+        openHighlightMenuAt(hit.id, hit.x, hit.y);
+        return;
+      }
+    }
+    // Armed highlighter: a tap or long-press selects the word under the finger with
+    // the platform's own selection handles. Nothing is marked until Done commits
+    // whatever the selection covers.
+    if (highlightModeRef.current) {
+      // The click trailing a handle drag or text-selection swipe must not retarget
+      // the pick — the reader is still adjusting the range they just made.
+      if (highlightDragGestureRef.current) {
+        highlightDragGestureRef.current = false;
+        return;
+      }
+      // The click trailing a native handle release lands near the handles — outside
+      // the selection boxes — but always within a few hundred ms of the selection's
+      // last change. Swallow it or it re-picks one word and snaps the range back.
+      if (Date.now() - highlightSelectionStampRef.current < 500) return;
+      // Taps landing on or near the live selection must not rebuild it — that kills
+      // the handles. beginHighlightPick applies the same guard for every other path.
+      if (liveSelectionDistance(event.clientX, event.clientY) < HIGHLIGHT_PICK_GUARD_PX) {
+        ignoreReaderClickUntilRef.current = Date.now() + 300;
+        return;
+      }
+      if (event.target.closest?.('.reader-highlight-palette')) return;
+      ignoreReaderClickUntilRef.current = Date.now() + 350;
+      beginHighlightPick(event.clientX, event.clientY);
+      return;
+    }
     const now = Date.now();
     const previousTap = readerLastTapRef.current;
     const isQuickRepeat = previousTap && now - previousTap.time < 360 && Math.hypot(event.clientX - previousTap.x, event.clientY - previousTap.y) < 32;
@@ -2310,6 +3149,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     }, 600);
   }
 
+
   function handleReadableTouchMove(event) {
     const start = readerTouchStartRef.current;
     const touch = event.touches[0];
@@ -2336,6 +3176,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     readerTouchStartRef.current = null;
     const touch = event.changedTouches[0];
     if (!start || !touch || !documentHandle?.pdf) return;
+    // A horizontal drag that produced a text selection is not a page swipe.
+    if (window.getSelection?.()?.toString()) return;
     const deltaX = touch.clientX - start.x;
     const deltaY = touch.clientY - start.y;
     if (Math.abs(deltaX) < 60 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
@@ -2468,7 +3310,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </>}
       </>}
     </> : <>
-      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}${readerControlsOpen ? ' reader-controls-open' : ''}${assistantSheetOpen ? ' reader-sheet-open' : ''}`} ref={readerDocumentRef}>
+      <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}${readerControlsOpen ? ' reader-controls-open' : ''}${assistantSheetOpen ? ' reader-sheet-open' : ''}${highlightMode ? ' reader-highlighting' : ''}`} ref={readerDocumentRef}>
         <span className="reader-page-indicator" aria-live="polite" aria-label={`Page ${pageNumber} of ${documentHandle.pdf.numPages}`}>{pageNumber} / {documentHandle.pdf.numPages}</span>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
@@ -2476,6 +3318,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               <button className="reader-back-button" type="button" onClick={closeBookReader} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
               <div className="reader-document-actions">
+                <button className={`reader-bookmark-toggle reader-highlight-toggle${highlightMode ? ' is-active' : ''}`} type="button" aria-pressed={highlightMode} aria-label="Highlight text" title="Highlight text" onClick={toggleHighlightMode}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button>
                 <button className={`reader-bookmark-toggle${isOnBookmarkedPage ? ' is-active' : ''}`} type="button" aria-pressed={isOnBookmarkedPage} aria-label={isOnBookmarkedPage ? `Remove bookmark on page ${pageNumber}` : `Bookmark page ${pageNumber}`} title={isOnBookmarkedPage ? 'Remove bookmark' : bookmarkedPage ? `Move bookmark to page ${pageNumber}` : 'Bookmark this page'} disabled={bookmarkSaving} onClick={toggleBookmark}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4V5a1 1 0 0 1 1-1Z"/></svg></button>
                 <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
               </div>
@@ -2513,8 +3356,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </section>}
           </div>
           {readerMode === 'pdf'
-            ? <div className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} />)}</div>
-            : <div className="reader-text" role="region" tabIndex={0} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks text={pageText} /> : 'No selectable text was found on this page.'}</div>}
+            ? <div key="pdf-viewer" className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
+            : <div key="reader-text" className="reader-text" role="region" tabIndex={0} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : 'No selectable text was found on this page.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>
@@ -2526,6 +3369,16 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </form>
           </div>
         </section>
+        {highlightMode && <div className="reader-highlight-palette" role="toolbar" aria-label="Highlight tools">
+          <span className="reader-highlight-palette-label"><span className="reader-highlight-menu-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></span>Highlight</span>
+          {HIGHLIGHT_COLORS.map(([value, label]) => {
+            const active = highlightColor === value;
+            return <button key={value} type="button" className={`reader-highlight-swatch reader-hl-swatch-${value}${active ? ' is-active' : ''}`} aria-label={`${label} highlight`} title={label} aria-pressed={active} onClick={() => setHighlightColor(value)}>
+              {active && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>}
+            </button>;
+          })}
+          <button type="button" className="reader-highlight-done" onClick={finishHighlighting}>Done</button>
+        </div>}
       </div>
     </>}
     {assistantSheetOpen && documentHandle && <div className="reader-sheet-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setAssistantSheetOpen(false); }}>
@@ -2569,6 +3422,28 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       </div>,
       document.body
     )}
+    {highlightMenu && documentHandle && (() => {
+      const current = highlightsRef.current.find(item => item.id === highlightMenu.id);
+      return <div className="reader-highlight-menu" role="dialog" aria-label="Highlight options">
+        <div className="reader-highlight-menu-head">
+          <span className="reader-highlight-menu-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></span>
+          <span>Highlight</span>
+        </div>
+        <div className="reader-highlight-menu-colors" role="group" aria-label="Highlight colour">
+          {HIGHLIGHT_COLORS.map(([value, label]) => {
+            const active = current?.color === value;
+            return <button key={value} type="button" className={`reader-highlight-menu-color reader-hl-swatch-${value}${active ? ' is-active' : ''}`} aria-label={`Make ${label}`} title={label} aria-pressed={active} onClick={() => updateHighlightColor(highlightMenu.id, value)}>
+              {active && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>}
+            </button>;
+          })}
+        </div>
+        <button type="button" className="reader-highlight-menu-delete" onClick={() => deleteHighlight(highlightMenu.id)}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+          Remove highlight
+        </button>
+      </div>;
+    })()}
+    {highlightToast && <div className={`reader-highlight-toast${highlightToastClosing ? ' is-leaving' : ''}`} role="status">{highlightToast}</div>}
     {uploadStatus && createPortal(
       <div className="reader-upload-overlay" role="presentation">
         <section className="reader-upload-dialog" role="status" aria-live="polite" aria-busy="true" aria-labelledby="readerUploadTitle">
