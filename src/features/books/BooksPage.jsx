@@ -14,6 +14,163 @@ export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
 const PINNED_FOLDERS_STORAGE_KEY = 'onh_book_pinned_folders_v1';
 const MAX_PINNED_FOLDERS = 3;
+
+// Word lookups can use several dictionaries at once. Every active source is queried in
+// parallel and its meaning is shown in its own block, so one unreliable source can never
+// hide the results from the others.
+function stripDictionaryHtml(value) {
+  const holder = document.createElement('div');
+  holder.innerHTML = String(value || '');
+  return (holder.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+function extractUrduTranslations(wikitext) {
+  const found = [];
+  const pattern = /\{\{t[^|}]*\|ur\|([^}|]+)/g;
+  let match;
+  while ((match = pattern.exec(String(wikitext || '')))) {
+    const value = match[1].replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2').replace(/<[^>]+>/g, '').replace(/'{2,}/g, '').trim();
+    if (value && !found.includes(value)) found.push(value);
+    if (found.length >= 8) break;
+  }
+  return found;
+}
+
+const DATAMUSE_POS = { n: 'noun', v: 'verb', adj: 'adjective', adv: 'adverb' };
+
+async function fetchFreeDictionary(word, signal) {
+  const response = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`, { signal });
+  if (!response.ok) return null;
+  const entries = await response.json();
+  const definitions = (entries || []).flatMap(entry => (entry.meanings || []).flatMap(meaning => (meaning.definitions || []).map(item => ({ partOfSpeech: meaning.partOfSpeech, definition: item.definition, example: item.example })))).filter(item => item.definition).slice(0, 5);
+  if (!definitions.length) return null;
+  return { phonetic: entries?.[0]?.phonetic || entries?.[0]?.phonetics?.find(item => item.text)?.text || '', definitions };
+}
+
+async function fetchWiktionaryDefinitions(word, signal) {
+  const response = await fetch(`https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(word)}`, { signal });
+  if (!response.ok) return null;
+  const data = await response.json();
+  const definitions = (data?.en || []).flatMap(block => (block.definitions || []).map(item => ({ partOfSpeech: block.partOfSpeech, definition: stripDictionaryHtml(item.definition), example: item.examples?.[0] ? stripDictionaryHtml(item.examples[0]) : '' }))).filter(item => item.definition).slice(0, 5);
+  if (!definitions.length) return null;
+  return { phonetic: '', definitions };
+}
+
+async function fetchDatamuseDefinitions(word, signal) {
+  const response = await fetch(`https://api.datamuse.com/words?sp=${encodeURIComponent(word)}&md=d&max=3`, { signal });
+  if (!response.ok) return null;
+  const data = await response.json();
+  const definitions = (Array.isArray(data) ? data : []).flatMap(item => item.defs || []).map(entry => {
+    const [pos, ...rest] = String(entry).split('\t');
+    return { partOfSpeech: DATAMUSE_POS[pos] || pos, definition: rest.join(' ').trim() };
+  }).filter(item => item.definition).slice(0, 5);
+  if (!definitions.length) return null;
+  return { phonetic: '', definitions };
+}
+
+// Wiktionary keeps most translations on a /translations subpage rather than the main
+// entry. The main page is checked first for any inline {{t|ur|...}} templates, then the
+// subpage is fetched so words that moved their translations there still resolve.
+async function fetchWiktionaryRevisions(title, signal) {
+  const response = await fetch(`https://en.wiktionary.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&titles=${encodeURIComponent(title)}&format=json&formatversion=2&origin=*`, { signal });
+  if (!response.ok) return '';
+  const data = await response.json();
+  const page = data?.query?.pages?.[0];
+  return page && page.missing === undefined ? page.revisions?.[0]?.slots?.main?.content || '' : '';
+}
+
+async function fetchUrduTranslation(word, signal) {
+  const [mainContent, subpageContent] = await Promise.all([
+    fetchWiktionaryRevisions(word, signal).catch(() => ''),
+    fetchWiktionaryRevisions(`${word}/translations`, signal).catch(() => '')
+  ]);
+  const found = extractUrduTranslations(mainContent);
+  if (found.length) return found;
+  return extractUrduTranslations(subpageContent);
+}
+
+// Wiktionary only stores an Urdu translation for some words, so a machine translation is
+// used as a backup. The crowd-sourced memory can return junk, so only clean, short,
+// Urdu-script results are kept.
+async function fetchUrduMachineTranslation(word, signal) {
+  const response = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(word)}&langpair=en|ur`, { signal });
+  if (!response.ok) return [];
+  const data = await response.json();
+  const text = String(data?.responseData?.translatedText || '').trim();
+  if (!text || /[A-Za-z]/.test(text) || text.length > 40 || text.split(/\s+/).length > 3) return [];
+  return /[\u0600-\u06FF]/.test(text) ? [text] : [];
+}
+
+// Urdu has no free "definition" dictionary, so the English definition is translated to give
+// an actual Urdu explanation of the word rather than only a one-word equivalent.
+async function fetchUrduMeaning(definition, signal) {
+  if (!definition) return '';
+  const response = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(definition)}&langpair=en|ur`, { signal });
+  if (!response.ok) return '';
+  const data = await response.json();
+  const text = String(data?.responseData?.translatedText || '').trim();
+  return text && !/[A-Za-z]/.test(text) && /[\u0600-\u06FF]/.test(text) ? text : '';
+}
+
+// Urdu Wiktionary (ur.wiktionary.org) lists real Urdu meanings for English headwords,
+// grouped by part of speech — the closest thing to a free Urdu "lughat" without an API key.
+function parseUrduWiktionaryExtract(extract) {
+  const definitions = [];
+  let language = '';
+  let partOfSpeech = '';
+  for (const rawLine of String(extract || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const heading = line.match(/^(={2,})\s*(.+?)\s*\1$/);
+    if (heading) {
+      const title = heading[2].trim();
+      if (heading[1].length === 2) { language = title; partOfSpeech = ''; } else { partOfSpeech = title; }
+      continue;
+    }
+    if (language && language !== 'انگریزی') continue;
+    if (/[A-Za-z]/.test(line) || !/[\u0600-\u06FF]/.test(line)) continue;
+    const definition = line.replace(/^\([^)]*\)\s*/, '').replace(/[۔.\s]+$/, '').trim();
+    if (definition) definitions.push({ partOfSpeech, definition });
+  }
+  return definitions;
+}
+
+async function fetchUrduWiktionary(word, signal) {
+  const response = await fetch(`https://ur.wiktionary.org/w/api.php?action=query&prop=extracts&explaintext=1&titles=${encodeURIComponent(word)}&format=json&origin=*`, { signal });
+  if (!response.ok) return null;
+  const data = await response.json();
+  const page = Object.values(data?.query?.pages || {})[0];
+  if (!page || page.missing !== undefined) return null;
+  const definitions = parseUrduWiktionaryExtract(page.extract).slice(0, 5);
+  if (!definitions.length) return null;
+  return { phonetic: '', definitions };
+}
+
+const DICTIONARY_SOURCES = [
+  { id: 'free-dictionary', label: 'Free Dictionary', lookup: fetchFreeDictionary },
+  { id: 'wiktionary', label: 'Wiktionary', lookup: fetchWiktionaryDefinitions },
+  { id: 'datamuse', label: 'Datamuse', lookup: fetchDatamuseDefinitions },
+  { id: 'urdu-wiktionary', label: 'Urdu Wiktionary', lookup: fetchUrduWiktionary },
+  {
+    id: 'wiktionary-urdu',
+    label: 'English → Urdu',
+    // English → Urdu also carries the English definitions, so a word with no Urdu entry
+    // still shows a meaning instead of an empty card.
+    async lookup(word, signal) {
+      const [wiktionaryTranslations, english] = await Promise.all([
+        fetchUrduTranslation(word, signal).catch(() => []),
+        fetchWiktionaryDefinitions(word, signal).catch(() => null)
+      ]);
+      const translations = wiktionaryTranslations.length ? wiktionaryTranslations : await fetchUrduMachineTranslation(word, signal).catch(() => []);
+      if (!translations.length && !english?.definitions?.length) return null;
+      return { phonetic: english?.phonetic || '', definitions: english?.definitions || [], translations: translations.length ? [{ language: 'Urdu', text: translations.join('، ') }] : [] };
+    }
+  }
+];
+
+const DEFAULT_DICTIONARY_SOURCE = DICTIONARY_SOURCES[0].id;
+
+// Lookups are cached per dictionary so re-selecting a source reuses its earlier result.
 const dictionaryCache = new Map();
 
 function readStoredReaderProgress() {
@@ -784,6 +941,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantSheetOpen, setAssistantSheetOpen] = useState(false);
   const [dictionaryLookup, setDictionaryLookup] = useState(null);
+  // More than one dictionary can be active at once, so a word can be looked up in
+  // several sources in parallel and every meaning is shown side by side.
+  const [dictionarySources, setDictionarySources] = useState([DEFAULT_DICTIONARY_SOURCE]);
+  const [dictionaryMenuTick, setDictionaryMenuTick] = useState(0);
+  const [dictionaryMenuOpen, setDictionaryMenuOpen] = useState(false);
+  const [dictionaryMenuClosing, setDictionaryMenuClosing] = useState(false);
+  const [dictionaryMenuPosition, setDictionaryMenuPosition] = useState(null);
   const [pdfZoom, setPdfZoom] = useState(1);
   const [readerTextZoom, setReaderTextZoom] = useState(1);
   // PDF (preview) mode and Reading mode keep independent appearance settings, so
@@ -804,6 +968,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       if (Number.isFinite(stored.pdfZoom)) setPdfZoom(stored.pdfZoom);
       if (Number.isFinite(stored.readerTextZoom)) setReaderTextZoom(stored.readerTextZoom);
       if (typeof stored.pdfScroll === 'boolean') setPdfScroll(stored.pdfScroll);
+      if (Array.isArray(stored.dictionarySources)) {
+        const validSources = stored.dictionarySources.filter(id => DICTIONARY_SOURCES.some(source => source.id === id));
+        if (validSources.length) setDictionarySources(validSources);
+      } else if (DICTIONARY_SOURCES.some(source => source.id === stored.dictionarySource)) {
+        // Older accounts stored a single dictionary; carry it over as the first pick.
+        setDictionarySources([stored.dictionarySource]);
+      }
     } else {
       // Fresh account (or a different user on this device): start from the defaults so
       // one account's appearance never carries over to another.
@@ -812,13 +983,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setPdfZoom(1);
       setReaderTextZoom(1);
       setPdfScroll(false);
+      setDictionarySources([DEFAULT_DICTIONARY_SOURCE]);
     }
     readerPrefsUserIdRef.current = authUser.id;
   }, [authUser?.id]);
   useEffect(() => {
     if (!authUser?.id || readerPrefsUserIdRef.current !== authUser.id) return;
-    saveReaderPrefs(authUser.id, { pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll });
-  }, [authUser?.id, pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll]);
+    saveReaderPrefs(authUser.id, { pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll, dictionarySources });
+  }, [authUser?.id, pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll, dictionarySources]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
@@ -833,6 +1005,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const readerPageFlipRef = useRef(null);
   const readerSheetContentRef = useRef(null);
   const dictionaryPopoverRef = useRef(null);
+  const dictionaryMenuButtonRef = useRef(null);
+  const dictionaryMenuRef = useRef(null);
+  const dictionaryMenuAutoTimerRef = useRef(0);
+  const dictionaryMenuCloseTimerRef = useRef(0);
   const readerTouchStartRef = useRef(null);
   const readerLastTapRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
@@ -912,7 +1088,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         return;
       }
       if (event.type === 'pointerdown') {
-        if (dictionaryPopoverRef.current?.contains(event.target)) {
+        if (dictionaryPopoverRef.current?.contains(event.target) || dictionaryMenuRef.current?.contains(event.target)) {
+          // Tapping the card (or the open list) shouldn't close the lookup. A tap
+          // anywhere in the card other than the source button itself just dismisses
+          // the dictionary list so the definition is readable again.
+          if (!dictionaryMenuRef.current?.contains(event.target) && !event.target.closest?.('.reader-dictionary-source-menu')) {
+            closeDictionaryMenu();
+          }
           dictionaryPointerSelectionRef.current = null;
           return;
         }
@@ -976,6 +1158,15 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       window.removeEventListener('resize', dismiss);
     };
   }, [dictionaryLookup]);
+
+  // The dictionary list is a quick picker, so it fades back out a few seconds after the
+  // last interaction instead of waiting for the user to dismiss it. Toggling a source
+  // counts as activity (dictionaryMenuTick) so the list lingers while picking several.
+  useEffect(() => {
+    if (!dictionaryMenuOpen || dictionaryMenuClosing) return undefined;
+    const timer = window.setTimeout(() => closeDictionaryMenu(), 4500);
+    return () => window.clearTimeout(timer);
+  }, [dictionaryMenuOpen, dictionaryMenuClosing, dictionaryMenuTick]);
 
   useEffect(() => {
     const updateForSelection = () => {
@@ -1814,12 +2005,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     return { word, rect: wordRange.getBoundingClientRect(), range: wordRange };
   }
 
-  async function showWordDefinition(word, rect) {
+  async function showWordDefinition(word, rect, options = {}) {
     const normalizedWord = String(word || '').trim().replace(/^['’\-]+|['’\-]+$/g, '');
     if (!normalizedWord || normalizedWord.length > 60) return;
+    if (!options.keepMenu) setDictionaryMenuOpen(false);
+    // Every active dictionary is queried at once, so one word can show several
+    // independent meanings. At least one source is always kept selected.
+    const requested = Array.isArray(options.sourceIds) ? options.sourceIds : dictionarySources;
+    // Build the source list in selection order so the first dictionary the user picked
+    // stays at the top of the results, the second below it, and so on.
+    const sourceById = new Map(DICTIONARY_SOURCES.map(source => [source.id, source]));
+    const selected = requested.map(id => sourceById.get(id)).filter(Boolean);
+    const sources = selected.length ? selected : [DICTIONARY_SOURCES[0]];
     const mobilePdfLookup = readerMode === 'pdf' && window.matchMedia('(max-width: 760px)').matches;
-    const width = Math.min(340, window.innerWidth - 24);
-    const left = mobilePdfLookup ? 12 : Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
     const gap = mobilePdfLookup ? 28 : 10;
     const edge = 12;
     const desiredHeight = Math.min(300, window.innerHeight * 0.42);
@@ -1845,27 +2043,98 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       top = placeBelow ? rect.bottom + gap : rect.top - gap - maxHeight;
     }
     const requestId = ++dictionaryRequestIdRef.current;
-    const cached = dictionaryCache.get(normalizedWord.toLocaleLowerCase());
-    setDictionaryLookup({ word: normalizedWord, position: { left, top, maxHeight, mobile: mobilePdfLookup }, loading: !cached, ...(cached || {}) });
-    if (cached) return;
+    const wordKey = normalizedWord.toLocaleLowerCase();
+    const results = sources.map(source => {
+      const cached = dictionaryCache.get(`${source.id}:${wordKey}`);
+      return { sourceId: source.id, label: source.label, loading: !cached, error: '', ...(cached || {}) };
+    });
+    setDictionaryLookup({ word: normalizedWord, anchorRect: rect, position: { top, maxHeight, mobile: mobilePdfLookup }, results });
+    const pending = sources.filter(source => !dictionaryCache.has(`${source.id}:${wordKey}`));
+    if (!pending.length) return;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 8000);
-    try {
-      const response = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(normalizedWord)}`, { signal: controller.signal });
-      if (!response.ok) {
-        if (requestId === dictionaryRequestIdRef.current) setDictionaryLookup(current => current ? { ...current, loading: false, error: response.status === 404 ? `No English definition found for “${normalizedWord}”.` : 'The dictionary is temporarily unavailable. Please try again.' } : current);
-        return;
+    // Results land independently, so a slow or failing source never blocks the others.
+    const settle = (source, patch) => {
+      if (requestId !== dictionaryRequestIdRef.current) return;
+      setDictionaryLookup(current => current?.results
+        ? { ...current, results: current.results.map(item => item.sourceId === source.id ? { ...item, ...patch } : item) }
+        : current);
+    };
+    await Promise.allSettled(pending.map(async source => {
+      try {
+        const value = await source.lookup(normalizedWord, controller.signal);
+        if (!value) { settle(source, { loading: false, error: `No definition found in ${source.label}.` }); return; }
+        const result = { ...value, sourceId: source.id };
+        dictionaryCache.set(`${source.id}:${wordKey}`, result);
+        settle(source, { ...result, loading: false, error: '' });
+      } catch {
+        settle(source, { loading: false, error: controller.signal.aborted ? `${source.label} took too long to respond.` : `Couldn’t reach ${source.label}.` });
       }
-      const entries = await response.json();
-      const firstEntry = entries?.[0];
-      const meanings = (entries || []).flatMap(entry => (entry.meanings || []).flatMap(meaning => (meaning.definitions || []).map(definition => ({ partOfSpeech: meaning.partOfSpeech, definition: definition.definition, example: definition.example }))));
-      const result = { phonetic: firstEntry?.phonetic || firstEntry?.phonetics?.find(item => item.text)?.text || '', definitions: meanings.slice(0, 5) };
-      if (!result.definitions.length) throw new Error('No definition was returned.');
-      dictionaryCache.set(normalizedWord.toLocaleLowerCase(), result);
-      if (requestId === dictionaryRequestIdRef.current) setDictionaryLookup(current => current ? { ...current, ...result, loading: false } : current);
-    } catch {
-      if (requestId === dictionaryRequestIdRef.current) setDictionaryLookup(current => current ? { ...current, loading: false, error: 'The dictionary is temporarily unavailable. Please try again.' } : current);
-    } finally { window.clearTimeout(timeoutId); }
+    }));
+    window.clearTimeout(timeoutId);
+  }
+
+  function toggleDictionarySource(nextId) {
+    if (!DICTIONARY_SOURCES.some(source => source.id === nextId)) return;
+    let next;
+    if (dictionarySources.includes(nextId)) {
+      // A word always needs at least one dictionary, so the last one can't be removed.
+      if (dictionarySources.length === 1) return;
+      next = dictionarySources.filter(id => id !== nextId);
+    } else {
+      // Newly picked dictionaries are appended, so the order of the array always
+      // matches the order the user selected them.
+      next = [...dictionarySources, nextId];
+    }
+    setDictionarySources(next);
+    // Restart the auto-dismiss countdown so the list stays while several are picked.
+    setDictionaryMenuTick(tick => tick + 1);
+    const current = dictionaryLookup;
+    if (current?.word && current.anchorRect) showWordDefinition(current.word, current.anchorRect, { sourceIds: next, keepMenu: true });
+  }
+
+  // The list of dictionaries is rendered in a portal so the card's own scroll area
+  // can't clip it. A short one-line meaning would otherwise leave only a sliver of
+  // the list visible. It is anchored under the source button and widened to match the
+  // card, flipping above the button when there isn't enough room below.
+  function openDictionaryMenu() {
+    const button = dictionaryMenuButtonRef.current;
+    const popover = dictionaryPopoverRef.current;
+    if (!button || !popover) return;
+    const buttonRect = button.getBoundingClientRect();
+    const popoverRect = popover.getBoundingClientRect();
+    const gap = 6;
+    const edge = 10;
+    const width = popoverRect.width;
+    const left = Math.max(edge, Math.min(popoverRect.left, window.innerWidth - edge - width));
+    const desiredHeight = DICTIONARY_SOURCES.length * 42 + 12;
+    const spaceBelow = Math.max(0, window.innerHeight - buttonRect.bottom - gap - edge);
+    const spaceAbove = Math.max(0, buttonRect.top - gap - edge);
+    const placeBelow = spaceBelow >= desiredHeight || spaceBelow >= spaceAbove;
+    const maxHeight = Math.max(48, Math.min(desiredHeight, placeBelow ? spaceBelow : spaceAbove));
+    const top = placeBelow ? buttonRect.bottom + gap : Math.max(edge, buttonRect.top - gap - maxHeight);
+    window.clearTimeout(dictionaryMenuAutoTimerRef.current);
+    window.clearTimeout(dictionaryMenuCloseTimerRef.current);
+    setDictionaryMenuClosing(false);
+    setDictionaryMenuPosition({ top, left, width, maxHeight });
+    setDictionaryMenuOpen(true);
+  }
+
+  // Closing plays a short fade-out first, then unmounts the list so it never just
+  // blinks away.
+  function closeDictionaryMenu() {
+    window.clearTimeout(dictionaryMenuAutoTimerRef.current);
+    window.clearTimeout(dictionaryMenuCloseTimerRef.current);
+    setDictionaryMenuClosing(true);
+    dictionaryMenuCloseTimerRef.current = window.setTimeout(() => {
+      setDictionaryMenuOpen(false);
+      setDictionaryMenuClosing(false);
+    }, 180);
+  }
+
+  function toggleDictionaryMenu() {
+    if (dictionaryMenuOpen && !dictionaryMenuClosing) closeDictionaryMenu();
+    else openDictionaryMenu();
   }
 
   function lookupWordAtPoint(x, y) {
@@ -1893,6 +2162,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (range && textSurface) selection.removeAllRanges();
     dictionaryPointerSelectionRef.current = null;
     dictionaryPointerSelectionChangedRef.current = false;
+    setDictionaryMenuOpen(false);
     setDictionaryLookup(null);
   }
 
@@ -2156,10 +2426,32 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </div>
       </section>
     </div>}
-    {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: `${dictionaryLookup.position.left}px`, top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
-      <header><div><h2>{dictionaryLookup.word}</h2>{dictionaryLookup.phonetic && <span>{dictionaryLookup.phonetic}</span>}</div><button type="button" aria-label="Close definition" onClick={closeReaderDictionary}>×</button></header>
-      {dictionaryLookup.loading ? <p role="status">Looking up definition…</p> : dictionaryLookup.error ? <p role="status">{dictionaryLookup.error}</p> : <ol>{dictionaryLookup.definitions?.map((definition, index) => <li key={`${definition.partOfSpeech}-${index}`}><span>{definition.partOfSpeech}</span><p>{definition.definition}</p>{definition.example && <blockquote>“{definition.example}”</blockquote>}</li>)}</ol>}
+    {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}${dictionaryMenuOpen && !dictionaryMenuClosing ? ' is-menu-open' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
+      <header>
+        <div><h2>{dictionaryLookup.word}</h2></div>
+        <button ref={dictionaryMenuButtonRef} type="button" className="reader-dictionary-source reader-dictionary-source-menu" aria-label="Choose dictionaries" title="Choose dictionaries" aria-haspopup="listbox" aria-expanded={dictionaryMenuOpen} onClick={toggleDictionaryMenu} />
+        <button type="button" className="reader-dictionary-close" aria-label="Close definition" onClick={closeReaderDictionary}>×</button>
+      </header>
+      <div className="reader-dictionary-results">
+        {(dictionaryLookup.results || []).map(entry => <section className="reader-dictionary-block" key={entry.sourceId}>
+          {dictionaryLookup.results.length > 1 && <h3 className="reader-dictionary-block-source">{entry.label}</h3>}
+          {entry.phonetic && <span className="reader-dictionary-block-phonetic">{entry.phonetic}</span>}
+          {entry.loading ? <p role="status">Looking up definition…</p> : entry.error ? <p className="reader-dictionary-block-error" role="status">{entry.error}</p> : <>
+            {entry.translations?.length ? <dl className="reader-dictionary-translations">{entry.translations.map(translation => <div key={translation.language}><dt>{translation.language}</dt><dd dir="auto">{translation.text}</dd></div>)}</dl> : null}
+            {entry.definitions?.length ? <ol>{entry.definitions.map((definition, index) => <li key={`${definition.partOfSpeech}-${index}`}><span>{definition.partOfSpeech}</span><p>{definition.definition}</p>{definition.example && <blockquote>“{definition.example}”</blockquote>}</li>)}</ol> : null}
+          </>}
+        </section>)}
+      </div>
     </aside>}
+    {dictionaryMenuOpen && dictionaryMenuPosition && createPortal(
+      <div className={`reader-dictionary-menu${dictionaryMenuClosing ? ' is-closing' : ''}`} ref={dictionaryMenuRef} role="listbox" aria-multiselectable="true" aria-label="Choose dictionaries" style={{ top: `${dictionaryMenuPosition.top}px`, left: `${dictionaryMenuPosition.left}px`, width: `${dictionaryMenuPosition.width}px`, maxHeight: `${dictionaryMenuPosition.maxHeight}px` }}>
+        {DICTIONARY_SOURCES.map(source => {
+          const active = dictionarySources.includes(source.id);
+          return <button key={source.id} type="button" role="option" aria-selected={active} className={active ? 'is-active' : ''} onClick={() => toggleDictionarySource(source.id)}><span className="reader-dictionary-menu-check" aria-hidden="true">{active ? '✓' : ''}</span>{source.label}</button>;
+        })}
+      </div>,
+      document.body
+    )}
     {uploadStatus && createPortal(
       <div className="reader-upload-overlay" role="presentation">
         <section className="reader-upload-dialog" role="status" aria-live="polite" aria-busy="true" aria-labelledby="readerUploadTitle">
