@@ -1256,7 +1256,7 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-document-header{gap:12px}
 .reader-back-button,.reader-controls-toggle{width:42px;min-width:42px;height:42px;min-height:42px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink)}
 .reader-back-button{justify-content:center;gap:0}
-.reader-document-actions{display:flex;align-items:center;gap:8px}
+.reader-document-actions{position:relative;display:flex;align-items:center;gap:8px}
 .reader-bookmark-toggle{width:42px;min-width:42px;height:42px;min-height:42px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink);cursor:pointer;-webkit-tap-highlight-color:transparent;appearance:none;outline:none;transition:transform .2s cubic-bezier(.2,.75,.25,1),background-color .18s ease,border-color .18s ease,color .18s ease}
 .reader-bookmark-toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:fill .18s ease,transform .2s cubic-bezier(.2,.75,.25,1)}
 .reader-bookmark-toggle.is-active{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--chip))}
@@ -1266,6 +1266,15 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-bookmark-toggle:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent)}
 @media(hover:hover){.reader-bookmark-toggle:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));color:var(--accent)}.reader-bookmark-toggle:hover svg{transform:translateY(-1px)}}
 @media(prefers-reduced-motion:reduce){.reader-bookmark-toggle,.reader-bookmark-toggle svg{transition:none}}
+/* The highlighter tool reuses the bookmark button's look but keeps its pen strokes, so its
+   "on" state shows as an accent ring instead of a filled icon. */
+.reader-highlight-toggle{width:42px;min-width:42px;height:42px;min-height:42px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink);cursor:pointer;-webkit-tap-highlight-color:transparent;appearance:none;outline:none;transition:transform .2s cubic-bezier(.2,.75,.25,1),background-color .18s ease,border-color .18s ease,color .18s ease}
+.reader-highlight-toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.reader-highlight-toggle.is-active{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--chip))}
+.reader-highlight-toggle:active{transform:scale(.93)}
+.reader-highlight-toggle:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent)}
+@media(hover:hover){.reader-highlight-toggle:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));color:var(--accent)}}
+@media(prefers-reduced-motion:reduce){.reader-highlight-toggle{transition:none}}
 .reader-back-button span{display:none}
 .reader-back-button svg{width:20px;height:20px;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .reader-controls-toggle svg{width:19px;height:19px}
@@ -1308,3 +1317,42 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
    Fade it away with the rest of the chrome until the sheet is closed; the dock itself stays
    put so the summarize button and the ask field remain usable. */
 .reader-open-layout.reader-sheet-open .reader-mode-toggle{opacity:0;pointer-events:none;transform:translateY(10px) scale(.96)}
+
+/* Reader text highlights. A mark is painted as translucent boxes layered between the page
+   and the selectable text, so the words stay crisp while the marker shows through. The
+   layer never receives pointer events; a tap is matched against the measured boxes in JS. */
+.reader-text{position:relative;isolation:isolate}
+/* Reading-mode text lives in .reader-text-content so it always paints above the translucent
+   marker boxes, keeping the glyphs crisp on top of the colour instead of under it. */
+.reader-text-content{position:relative;z-index:1}
+.reader-highlight-layer{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:visible}
+.reader-highlight{position:absolute;border-radius:2px;pointer-events:none}
+.reader-highlight-menu-layer{position:fixed;inset:0;z-index:80}
+.reader-highlight-menu{position:absolute;min-width:196px;padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 30px rgba(0,0,0,.24)}
+.reader-highlight-menu-colors{display:flex;gap:8px;justify-content:center;padding:2px 2px 8px}
+.reader-highlight-menu-color{width:30px;height:30px;padding:0;border:1px solid rgba(0,0,0,.14);border-radius:50%;background:var(--highlight-swatch);cursor:pointer;transition:transform .16s ease}
+.reader-highlight-menu-color:active{transform:scale(.9)}
+.reader-highlight-menu-color.is-active{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--accent)}
+.reader-highlight-menu-remove{display:flex;align-items:center;gap:10px;width:100%;padding:9px 10px;border:0;border-radius:8px;background:transparent;color:#e5484d;text-align:left;font:600 .88rem system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;transition:background .15s ease}
+.reader-highlight-menu-remove:hover{background:color-mix(in srgb,#e5484d 12%,transparent)}
+.reader-highlight-menu-remove svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+@media(prefers-reduced-motion:reduce){.reader-highlight-menu-color,.reader-highlight-menu-remove{transition:none}}
+.reader-highlight-toolbar{position:fixed;z-index:80;display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:999px;background:var(--surface);box-shadow:0 10px 26px rgba(0,0,0,.24)}
+.reader-highlight-swatch{width:26px;height:26px;padding:0;border:1px solid rgba(0,0,0,.14);border-radius:50%;background:var(--highlight-swatch);cursor:pointer;transition:transform .16s ease}
+.reader-highlight-swatch:active{transform:scale(.88)}
+.reader-highlight-swatch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.reader-highlight-swatch:disabled{opacity:.5;cursor:default}
+.reader-highlight-toolbar-define{height:26px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:var(--chip);color:var(--ink);font:600 .82rem system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
+.reader-highlight-toolbar-define:hover{background:var(--bg)}
+@media(prefers-reduced-motion:reduce){.reader-highlight-swatch{transition:none}}
+/* The highlighter popover hangs under the toolbar's pin button: pick a colour, then tap or
+   long-press words on the page to mark as many as you like. */
+.reader-highlight-palette{position:absolute;top:calc(100% + 10px);right:0;z-index:62;display:grid;gap:10px;width:min(232px,calc(100vw - 24px));padding:12px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 16px 42px rgba(0,0,0,.32);animation:reader-highlight-palette-in .18s cubic-bezier(.2,.75,.25,1) both}
+@keyframes reader-highlight-palette-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.reader-highlight-palette-title{color:var(--mute);font:650 .78rem system-ui,-apple-system,"Segoe UI",sans-serif}
+.reader-highlight-palette-colors{display:flex;gap:10px;justify-content:center}
+.reader-highlight-palette-color{width:34px;height:34px;padding:0;border:1px solid rgba(0,0,0,.14);border-radius:50%;background:var(--highlight-swatch);cursor:pointer;transition:transform .16s ease}
+.reader-highlight-palette-color:active{transform:scale(.9)}
+.reader-highlight-palette-color.is-active{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--accent)}
+.reader-highlight-palette-hint{margin:0;color:var(--mute);font:500 .72rem/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
+@media(prefers-reduced-motion:reduce){.reader-highlight-palette{animation:none}.reader-highlight-palette-color{transition:none}}
