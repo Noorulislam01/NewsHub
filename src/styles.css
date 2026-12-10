@@ -1089,16 +1089,16 @@ dictionaries stays the clear focus; the header (picker + close button) stays sha
 @media(max-width:520px){.reader-action-dock{padding-top:10px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}.reader-action-dock-inner>.reader-summary-button{min-height:48px}.reader-action-dock .reader-question-form{min-height:58px}.reader-action-dock .reader-question-form input{min-height:46px}.reader-action-dock .reader-question-form button.reader-question-submit{width:46px!important;height:46px!important;min-width:46px!important;max-width:46px!important;min-height:46px!important;max-height:46px!important;flex:0 0 46px!important}.reader-action-dock .reader-question-submit svg{width:22px;height:22px}}
 @media(max-width:420px){.reader-action-dock .reader-question-form button.reader-question-submit{width:44px!important;height:44px!important;min-width:44px!important;max-width:44px!important;min-height:44px!important;max-height:44px!important;flex:0 0 44px!important}}
 /* Floating switch between PDF mode and Reading Mode, above the Ask Gemini bar (bottom-right). */
-.reader-action-dock .reader-mode-toggle{position:absolute;right:16px;bottom:calc(100% + 28px);z-index:2;width:50px;height:50px;min-width:50px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--accent);box-shadow:0 6px 18px rgba(0,0,0,.18);cursor:pointer;-webkit-tap-highlight-color:transparent;appearance:none;outline:none;touch-action:manipulation;transition:transform .22s ease,opacity .22s ease,border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
+.reader-action-dock .reader-mode-toggle{position:absolute;right:18px;bottom:calc(100% + 44px);z-index:2;width:58px;height:58px;min-width:58px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--accent);box-shadow:0 6px 18px rgba(0,0,0,.18);cursor:pointer;-webkit-tap-highlight-color:transparent;appearance:none;outline:none;touch-action:manipulation;transition:transform .22s ease,opacity .22s ease,border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
 .reader-action-dock .reader-mode-toggle:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--surface))}
 .reader-action-dock .reader-mode-toggle:active{transform:scale(.94)}
 .reader-action-dock .reader-mode-toggle:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent),0 6px 18px rgba(0,0,0,.18)}
-.reader-action-dock .reader-mode-toggle svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.reader-action-dock .reader-mode-toggle svg{width:27px;height:27px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 /* Disappear together with the heading and the page slider when the chrome is hidden (e.g. while typing). */
 .reader-open-layout.reader-chrome-hidden .reader-mode-toggle{opacity:0;pointer-events:none;transform:translateY(10px) scale(.96)}
 @media(prefers-reduced-motion:reduce){.reader-action-dock .reader-mode-toggle{transition:none}}
-@media(max-width:520px){.reader-action-dock .reader-mode-toggle{right:12px;width:46px;height:46px;min-width:46px}.reader-action-dock .reader-mode-toggle svg{width:22px;height:22px}}
-@media(max-width:420px){.reader-action-dock .reader-mode-toggle{width:44px;height:44px;min-width:44px}}
+@media(max-width:520px){.reader-action-dock .reader-mode-toggle{right:14px;bottom:calc(100% + 38px);width:52px;height:52px;min-width:52px}.reader-action-dock .reader-mode-toggle svg{width:24px;height:24px}}
+@media(max-width:420px){.reader-action-dock .reader-mode-toggle{width:50px;height:50px;min-width:50px}}
 .reader-action-dock-inner{grid-template-columns:minmax(96px,.55fr) minmax(0,1.45fr);gap:8px 12px}
 .reader-action-dock-inner>.reader-summary-button{padding-right:6px;padding-left:6px}
 .reader-action-dock .reader-question-form{padding:6px}
