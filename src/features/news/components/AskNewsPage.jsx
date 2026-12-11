@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import SavedChatHistory from '../../library/SavedChatHistory.jsx';
 
-export default function AskNewsPage({ hidden = false, authUser, chats, chatsLoading, onOpenChat, onRequireLogin, children }) {
+export default function AskNewsPage({ hidden = false, authUser, chats, chatsLoading, onOpenChat, onRequireLogin, children, onNewChat }) {
   const [historyOpen, setHistoryOpen] = useState(false);
 
   function openSavedChat(chat) {
@@ -21,6 +21,9 @@ export default function AskNewsPage({ hidden = false, authUser, chats, chatsLoad
           <p>Ask about news and research papers.</p>
           </div>
         </div>
+        <button className="ask-news-new-chat-button" type="button" onClick={() => onNewChat?.()} aria-label="Start a new chat" title="New chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        </button>
       </header>
       <div className="ask-news-conversation">{children}</div>
       <SavedChatHistory

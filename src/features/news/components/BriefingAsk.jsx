@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../../shared/supabase/client.js';
 
 const QUERY_STOP_WORDS = new Set('about after all and are can did does for from have how into its main news of on tell that the their them these this today was were what when where which who why with'.split(' '));
@@ -77,6 +77,19 @@ function toAskSources(groups, papers, question) {
   return [...toNewsSources(groups, question).slice(0, 15), ...toResearchSources(papers, question)].slice(0, 30);
 }
 
+const SUGGESTED_QUESTIONS = [
+  'Generate my daily briefing: the top stories and key research findings.',
+  'What are the biggest stories today?',
+  'Summarize the latest research papers in my feed.',
+  'Which stories are getting the most coverage?'
+];
+
+function inCategory(cats, selected) {
+  if (selected === 'all') return true;
+  const target = selected.toLowerCase();
+  return (cats || []).some(cat => String(cat).toLowerCase() === target);
+}
+
 function normalizeAnswer(text) {
   return String(text || '')
     .replace(/\\\r?\n/g, '\n')
@@ -138,6 +151,8 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
   const answerCardRef = useRef(null);
   const saveQueueRef = useRef(Promise.resolve());
   const researchCache = useRef({ expiresAt: 0, papers: [] });
+  const [askCategory, setAskCategory] = useState('all');
+  const [researchVersion, setResearchVersion] = useState(0);
 
   useEffect(() => {
     if (!savedChat?.id) return;
@@ -155,6 +170,40 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
     const card = answerCardRef.current;
     if (card && messages.length) card.scrollTo({ top: card.scrollHeight, behavior: 'smooth' });
   }, [messages, status]);
+
+  useEffect(() => {
+    if (researchCache.current.expiresAt > Date.now()) return undefined;
+    let cancelled = false;
+    fetch('/api/research?category=all&limit=30')
+      .then(response => (response.ok ? response.json() : null))
+      .then(payload => {
+        if (!cancelled && Array.isArray(payload?.papers) && payload.papers.length) {
+          researchCache.current = { expiresAt: Date.now() + 5 * 60 * 1000, papers: payload.papers };
+          setResearchVersion(value => value + 1);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const askCategories = useMemo(() => {
+    const seen = new Map();
+    const add = cat => {
+      const label = String(cat || '').trim();
+      if (label && !/^top\s*news$/i.test(label)) seen.set(label.toLowerCase(), label);
+    };
+    for (const group of groups) {
+      for (const article of [group?.main, ...(group?.others || [])]) {
+        for (const cat of article?.cats || []) add(cat);
+      }
+    }
+    for (const paper of researchCache.current.papers) {
+      for (const cat of paper?.categories || []) add(cat);
+    }
+    return [...seen.values()].slice(0, 12);
+  }, [groups, researchVersion]);
+
+  const effectiveCategory = storyGroup ? 'all' : askCategory;
 
   function updateMessage(id, update) {
     setMessages(current => current.map(message => message.id === id ? { ...message, ...update } : message));
@@ -188,8 +237,11 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
 
   async function handleSubmit(event) {
     event.preventDefault();
-    const trimmedQuestion = question.trim();
-    if (trimmedQuestion.length < 3 || status === 'loading') return;
+    await askQuestion(question.trim());
+  }
+
+  async function askQuestion(trimmedQuestion) {
+    if (!trimmedQuestion || trimmedQuestion.length < 3 || status === 'loading') return;
     if (!canAsk) {
       onRequireLogin?.('Sign in to ask questions about the briefing.');
       return;
@@ -237,6 +289,7 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
             const researchPayload = await researchResponse.json();
             researchPapers = Array.isArray(researchPayload.papers) ? researchPayload.papers : [];
             researchCache.current = { expiresAt: Date.now() + 5 * 60 * 1000, papers: researchPapers };
+            setResearchVersion(value => value + 1);
           }
         } catch (researchError) {
           if (researchError?.name === 'AbortError') throw researchError;
@@ -244,6 +297,9 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
         }
       }
 
+      const scopedGroups = effectiveCategory === 'all' ? groups : groups.filter(group =>
+        [group?.main, ...(group?.others || [])].some(article => inCategory(article?.cats, effectiveCategory)));
+      const scopedPapers = effectiveCategory === 'all' ? researchPapers : researchPapers.filter(paper => inCategory(paper?.categories, effectiveCategory));
       const response = await fetch('/api/ask-news', {
         method: 'POST',
         signal: controller.signal,
@@ -254,7 +310,7 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
         body: JSON.stringify({
           question: trimmedQuestion,
           history: messages.filter(message => message.status === 'done').slice(-4).map(({ question: previousQuestion, answer }) => ({ question: previousQuestion, answer })),
-          stories: toAskSources(groups, researchPapers, trimmedQuestion)
+          stories: toAskSources(scopedGroups, scopedPapers, trimmedQuestion)
         })
       });
       let result = {};
@@ -263,7 +319,7 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
         if (response.status === 404) throw new Error('Ask Me is not available on this deployment yet.');
         throw new Error(result.error || 'Could not answer from the briefing.');
       }
-      const completed = { id: turnId, question: trimmedQuestion, status: 'done', answer: result.answer, sources: Array.isArray(result.sources) ? result.sources : [], sourceNavigation: 'card', error: '' };
+      const completed = { id: turnId, question: trimmedQuestion, status: 'done', answer: result.answer, sources: Array.isArray(result.sources) ? result.sources : [], followUps: Array.isArray(result.followUps) ? result.followUps : [], sourceNavigation: 'card', error: '' };
       const nextMessages = pendingMessages.map(message => message.id === turnId ? completed : message);
       setMessages(nextMessages);
       void saveConversation(nextMessages, currentChatId);
@@ -290,10 +346,19 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
         </div>
         {storyGroup && <button className="briefing-ask-clear-scope" type="button" onClick={onClearStoryGroup}>Ask across current feed</button>}
       </div>}
-      {pageMode && messages.length === 0 && <div className="briefing-ask-welcome">
-        <h2>What would you like to know?</h2>
-        <p>Ask a question about the latest stories in your feed.</p>
-      </div>}
+      {pageMode && messages.length === 0 && (
+        <div className="briefing-ask-welcome">
+          <h2>What would you like to know?</h2>
+          <p>Ask a question about the latest stories in your feed.</p>
+          {!storyGroup && (
+            <div className="briefing-ask-suggestions">
+              {SUGGESTED_QUESTIONS.map(suggestion => (
+                <button key={suggestion} type="button" className="briefing-ask-suggestion" onClick={() => { void askQuestion(suggestion); }}>{suggestion}</button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {messages.length > 0 && (
         <div className={`briefing-answer${minimized ? ' is-minimized' : ''}${pageMode ? ' briefing-answer-inline' : ''}`} aria-live="polite" ref={answerCardRef}>
           {!pageMode ? <div className="briefing-answer-toolbar">
@@ -309,7 +374,7 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
               </button>
             </div>
           </div> : saveState === 'error' && <div className="briefing-chat-save-error" role="status">Chat couldn’t save. <button type="button" onClick={() => saveConversation()} disabled={status === 'loading'}>Retry</button></div>}
-          {!minimized && messages.map(message => (
+          {!minimized && messages.map((message, index) => (
             <section className="briefing-chat-turn" key={message.id}>
               <p className="briefing-chat-question">{message.question}</p>
               <div className="briefing-chat-response">
@@ -320,13 +385,20 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
                   <div className="briefing-answer-sources">
                     <strong>Sources</strong>
                     <ol>
-                      {message.sources.map((source, index) => (
-                        <li key={`${source.url}-${index}`} value={source.id || index + 1}>
+                      {message.sources.map((source, sourceIndex) => (
+                        <li key={`${source.url}-${sourceIndex}`} value={source.id || sourceIndex + 1}>
                           <a href={source.url} target="_blank" rel="noopener noreferrer" onClick={event => { if (onOpenSource?.(source.url)) event.preventDefault(); }}>{source.title}</a>
                           <span> — {source.publisher}{source.sourceType ? ` · ${source.sourceType}` : ''}{source.alsoCoveredBy?.length ? `; also covered by ${source.alsoCoveredBy.join(', ')}` : ''}</span>
                         </li>
                       ))}
                     </ol>
+                  </div>
+                )}
+                {message.status === 'done' && index === messages.length - 1 && message.followUps?.length > 0 && (
+                  <div className="briefing-followups">
+                    {message.followUps.map(suggestion => (
+                      <button key={suggestion} type="button" className="briefing-followup-chip" disabled={status === 'loading'} onClick={() => { void askQuestion(suggestion); }}>{suggestion}</button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -335,6 +407,14 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
         </div>
       )}
       <form className="briefing-ask-form" onSubmit={handleSubmit}>
+        {pageMode && !storyGroup && messages.length === 0 && askCategories.length > 0 && (
+          <div className="briefing-ask-categories" role="group" aria-label="Limit sources to a category">
+            <button type="button" className={`briefing-ask-category${effectiveCategory === 'all' ? ' is-active' : ''}`} onClick={() => setAskCategory('all')}>All</button>
+            {askCategories.map(category => (
+              <button key={category} type="button" className={`briefing-ask-category${effectiveCategory === category ? ' is-active' : ''}`} onClick={() => setAskCategory(category)}>{category}</button>
+            ))}
+          </div>
+        )}
         <div className="ask-news-composer-row">
           <div className="briefing-composer">
             <label className="sr-only" htmlFor="briefingQuestion">Ask about news or research</label>
@@ -354,9 +434,6 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
               </svg>
             </button>
           </div>
-          <button className="ask-news-new-chat-button" type="button" onClick={() => onNewChat?.()} aria-label="Start a new chat" title="New chat">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-          </button>
         </div>
       </form>
       {!pageMode && <p className="briefing-ask-disclaimer">Answers are based on RSS headlines and excerpts, which may not include the full articles.</p>}

@@ -66,7 +66,7 @@ function normalizeHistory(value) {
   })).filter(turn => turn.question && turn.answer);
 }
 
-async function embedTexts(texts, taskType, apiKey) {
+async function embedTexts(entries, apiKey) {
   const model = process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
@@ -76,7 +76,7 @@ async function embedTexts(texts, taskType, apiKey) {
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({
-        requests: texts.map(text => ({
+        requests: entries.map(({ text, taskType }) => ({
           model: `models/${model}`,
           content: { parts: [{ text }] },
           taskType,
@@ -91,7 +91,7 @@ async function embedTexts(texts, taskType, apiKey) {
     }
     const result = await response.json();
     const embeddings = result?.embeddings?.map(embedding => embedding.values) || [];
-    if (embeddings.length !== texts.length || embeddings.some(values => !Array.isArray(values) || !values.length)) {
+    if (embeddings.length !== entries.length || embeddings.some(values => !Array.isArray(values) || !values.length)) {
       throw Object.assign(new Error('Gemini returned incomplete embeddings.'), { status: 502 });
     }
     return embeddings;
@@ -138,11 +138,12 @@ async function retrieveRelevantStories(question, stories, apiKey) {
     `Publisher or repository: ${story.publisher}`,
     `Excerpt: ${story.excerpt || 'No excerpt provided.'}`
   ].join('\n'));
-  const [queryEmbeddings, documentEmbeddings] = await Promise.all([
-    embedTexts([question], 'RETRIEVAL_QUERY', apiKey),
-    embedTexts(documents, 'RETRIEVAL_DOCUMENT', apiKey)
-  ]);
-  const queryEmbedding = queryEmbeddings[0];
+  const embeddings = await embedTexts([
+    { text: question, taskType: 'RETRIEVAL_QUERY' },
+    ...documents.map(text => ({ text, taskType: 'RETRIEVAL_DOCUMENT' }))
+  ], apiKey);
+  const queryEmbedding = embeddings[0];
+  const documentEmbeddings = embeddings.slice(1);
   const minimumSimilarity = Number(process.env.ASK_NEWS_MIN_SIMILARITY) || 0.3;
   return documentEmbeddings
     .map((embedding, index) => {
@@ -183,7 +184,8 @@ async function generateAnswer(question, stories, history = []) {
     'When asked to compare coverage, distinguish facts reported by multiple publishers from details reported by only one. Describe differences precisely and state when the limited excerpts do not establish an explanation.',
     'Give a concise answer in 2 to 5 short bullet points. Cite every factual point using only the supplied numbered references, formatted like [1] or [2, 3].',
     'Distinguish research papers and preprints from news reporting. Do not imply that a paper is peer reviewed unless the supplied source says so.',
-    'If the supplied sources do not answer the question, say that the available news and research sources are insufficient. Do not invent citations or facts.'
+    'If the supplied sources do not answer the question, say that the available news and research sources are insufficient. Do not invent citations or facts.',
+    'Respond with a single JSON object and nothing else, in this shape: {"answer": "...", "followUps": ["...", "...", "..."]}. The "answer" field contains the concise cited answer described above, as markdown text. The "followUps" field contains exactly three short follow-up questions (each under 100 characters) the user is likely to ask next, each answerable from the same supplied sources; do not include citations inside them.'
   ].join(' ');
   const conversation = history.length ? `Previous conversation (JSON):\n${JSON.stringify(history)}\n\n` : '';
   const user = `${conversation}Question: ${question}\n\nSemantically matched news and research sources (JSON):\n${JSON.stringify(stories)}`;
@@ -200,7 +202,20 @@ async function generateAnswer(question, stories, history = []) {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
           contents: [{ role: 'user', parts: [{ text: user }] }],
-          generationConfig: { maxOutputTokens: MAX_ANSWER_TOKENS, temperature: 0.2 }
+          generationConfig: {
+            maxOutputTokens: MAX_ANSWER_TOKENS,
+            temperature: 0.2,
+            thinkingConfig: { thinkingLevel: 'LOW' },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                answer: { type: 'STRING' },
+                followUps: { type: 'ARRAY', items: { type: 'STRING' } }
+              },
+              required: ['answer', 'followUps']
+            }
+          }
         })
       });
 
@@ -218,7 +233,19 @@ async function generateAnswer(question, stories, history = []) {
         .map(part => part.text)
         .join('\n')
         .trim();
-      if (answer) return answer.slice(0, 6000);
+      if (answer) {
+        try {
+          const parsed = JSON.parse(answer);
+          if (typeof parsed?.answer === 'string' && parsed.answer.trim()) {
+            const followUps = (Array.isArray(parsed.followUps) ? parsed.followUps : [])
+              .map(item => String(item || '').replace(/\s+/g, ' ').trim().slice(0, 140))
+              .filter(Boolean)
+              .slice(0, 3);
+            return { answer: parsed.answer.trim().slice(0, 6000), followUps };
+          }
+        } catch {}
+        return { answer: answer.slice(0, 6000), followUps: [] };
+      }
       lastError = Object.assign(new Error('Gemini returned no answer.'), { status: 502 });
     } catch (error) {
       lastError = error;
@@ -241,8 +268,7 @@ export async function handleAskNews(request) {
     return json(403, { error: 'Origin not allowed.' });
   }
 
-  const session = await validateSession(request);
-  if (session.error) return session.error;
+  const sessionPromise = validateSession(request);
 
   let payload;
   try { payload = await request.json(); } catch { return json(400, { error: 'Invalid request body.' }); }
@@ -257,9 +283,13 @@ export async function handleAskNews(request) {
     const contextualQuestion = history.length
       ? `${history.map(turn => `Question: ${turn.question}\nAnswer: ${turn.answer}`).join('\n')}\nFollow-up question: ${question}`
       : question;
-    const retrievedStories = await retrieveRelevantStories(contextualQuestion, stories, apiKey);
-    const answer = await generateAnswer(question, retrievedStories, history);
-    return json(200, { answer, sources: getCitedStories(answer, retrievedStories) });
+    const [session, retrievedStories] = await Promise.all([
+      sessionPromise,
+      retrieveRelevantStories(contextualQuestion, stories, apiKey)
+    ]);
+    if (session.error) return session.error;
+    const { answer, followUps } = await generateAnswer(question, retrievedStories, history);
+    return json(200, { answer, sources: getCitedStories(answer, retrievedStories), followUps });
   } catch (error) {
     console.error('Ask Me failed', error.status || '', String(error.message || error).slice(0, 200));
     if (error.status === 429) return json(429, { error: 'Gemini is rate-limited right now. Please try again shortly.' });
