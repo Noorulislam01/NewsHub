@@ -99,6 +99,10 @@ function articleForPaper(paper) {
 }
 
 function savedArticleToPaper(article) {
+  // Handle new cats structure (primary + tags) or old array format
+  const allCats = article.cats && typeof article.cats === 'object' && article.cats.primary
+    ? [article.cats.primary, ...(article.cats.tags || [])]
+    : (Array.isArray(article.cats) ? article.cats : []);
   return article.researchPaper || {
     id: article.link,
     title: article.title,
@@ -107,7 +111,7 @@ function savedArticleToPaper(article) {
     abstract: article.summary || '',
     source: article.pub || 'Research repository',
     recordType: article.recordType || 'Research article',
-    categories: article.cats || [],
+    categories: allCats,
     doi: article.doi || '',
     url: article.link,
     pdfUrl: article.pdfUrl || '',

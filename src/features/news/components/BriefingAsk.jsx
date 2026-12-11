@@ -15,7 +15,15 @@ function selectAskGroups(groups, question) {
   const ranked = groups.map(group => {
     const articles = [group.main, ...group.others];
     const titleTokens = tokens(articles.map(article => article.title).join(' '));
-    const categoryTokens = tokens(articles.flatMap(article => article.cats || []).join(' '));
+    // Handle new cats structure (primary + tags) or old array format
+    const allCats = articles.flatMap(article => {
+      if (!article.cats) return [];
+      if (typeof article.cats === 'object' && article.cats.primary) {
+        return [article.cats.primary, ...(article.cats.tags || [])];
+      }
+      return Array.isArray(article.cats) ? article.cats : [];
+    });
+    const categoryTokens = tokens(allCats.join(' '));
     const excerptTokens = tokens(articles.map(article => article.summary).join(' '));
     const score = queryTokens.reduce((total, token) => total
       + (titleTokens.has(token) ? 5 : 0)
@@ -34,15 +42,21 @@ function selectAskGroups(groups, question) {
 function toNewsSources(groups, question) {
   return selectAskGroups(groups, question).flatMap(({ main, others }) => {
     const coverage = [main, ...others];
-    return coverage.map(article => ({
-      title: article.title,
-      publisher: article.pub,
-      category: (article.cats || []).join(', '),
-      date: article.date ? new Date(article.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Date unavailable',
-      excerpt: article.summary || 'No excerpt provided by the publisher.',
-      url: article.link,
-      alsoCoveredBy: coverage.filter(other => other.pub !== article.pub).slice(0, 5).map(other => other.pub)
-    }));
+    return coverage.map(article => {
+      // Handle new cats structure (primary + tags) or old array format
+      const allCats = article.cats && typeof article.cats === 'object' && article.cats.primary
+        ? [article.cats.primary, ...(article.cats.tags || [])]
+        : (Array.isArray(article.cats) ? article.cats : []);
+      return {
+        title: article.title,
+        publisher: article.pub,
+        category: allCats.join(', '),
+        date: article.date ? new Date(article.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Date unavailable',
+        excerpt: article.summary || 'No excerpt provided by the publisher.',
+        url: article.link,
+        alsoCoveredBy: coverage.filter(other => other.pub !== article.pub).slice(0, 5).map(other => other.pub)
+      };
+    });
   }).slice(0, 30);
 }
 
@@ -87,7 +101,11 @@ const SUGGESTED_QUESTIONS = [
 function inCategory(cats, selected) {
   if (selected === 'all') return true;
   const target = selected.toLowerCase();
-  return (cats || []).some(cat => String(cat).toLowerCase() === target);
+  // Handle new cats structure (primary + tags) or old array format
+  const allCats = cats && typeof cats === 'object' && cats.primary
+    ? [cats.primary, ...(cats.tags || [])]
+    : (Array.isArray(cats) ? cats : []);
+  return allCats.some(cat => String(cat).toLowerCase() === target);
 }
 
 function normalizeAnswer(text) {
@@ -194,7 +212,11 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
     };
     for (const group of groups) {
       for (const article of [group?.main, ...(group?.others || [])]) {
-        for (const cat of article?.cats || []) add(cat);
+        // Handle new cats structure (primary + tags) or old array format
+        const allCats = article?.cats && typeof article.cats === 'object' && article.cats.primary
+          ? [article.cats.primary, ...(article.cats.tags || [])]
+          : (Array.isArray(article?.cats) ? article.cats : []);
+        for (const cat of allCats) add(cat);
       }
     }
     for (const paper of researchCache.current.papers) {

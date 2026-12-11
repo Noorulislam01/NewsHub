@@ -212,7 +212,7 @@ export default function NewsCard({ article, otherCoverage, saved, read, showingS
           {(!article.img || imageFailed) && <ArticleMenu read={canSave && read} onToggleRead={toggleRead} onShare={shareArticle} />}
           <div className="meta ui">
             <span className="pub">{article.pub}</span>
-            <span>{article.cats?.[0]}</span>
+            <span>{article.cats && typeof article.cats === 'object' && article.cats.primary ? article.cats.primary : (Array.isArray(article.cats) ? article.cats[0] : '')}</span>
             <span>{article.date ? new Date(article.date).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Date unavailable'}</span>
           </div>
           <h2>{article.title}</h2>

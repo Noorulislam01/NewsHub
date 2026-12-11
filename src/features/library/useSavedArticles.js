@@ -20,12 +20,16 @@ function uniqueArticles(...lists) {
 function articleFromRow(row) {
   const details = row.article_data && typeof row.article_data === 'object' ? row.article_data : {};
   const publishedAt = row.published_at ? Date.parse(row.published_at) : details.date;
+  // Handle new cats structure (primary + tags) or old array format
+  const cats = details.cats && typeof details.cats === 'object' && details.cats.primary
+    ? details.cats
+    : (Array.isArray(details.cats) && details.cats.length ? details.cats : (row.category ? [row.category] : []));
   return {
     ...details,
     link: row.article_url,
     title: row.title || details.title || '',
     pub: row.publisher || details.pub || '',
-    cats: Array.isArray(details.cats) && details.cats.length ? details.cats : (row.category ? [row.category] : []),
+    cats: cats,
     date: Number.isFinite(publishedAt) ? publishedAt : undefined,
     img: row.image_url || details.img || '',
     summary: details.summary || ''
@@ -35,12 +39,16 @@ function articleFromRow(row) {
 function rowFromArticle(article, userId) {
   if (!article.link) throw new Error('This article has no publisher link and cannot be saved to your account.');
   const timestamp = article.date ? new Date(article.date) : null;
+  // Handle new cats structure (primary + tags) or old array format
+  const primaryCategory = article.cats && typeof article.cats === 'object' && article.cats.primary
+    ? article.cats.primary
+    : (Array.isArray(article.cats) ? article.cats[0] : '');
   return {
     user_id: userId,
     article_url: article.link,
     title: article.title || 'Untitled article',
     publisher: article.pub || '',
-    category: article.cats?.[0] || '',
+    category: primaryCategory,
     published_at: timestamp && Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : null,
     image_url: article.img || '',
     article_data: article

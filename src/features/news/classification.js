@@ -39,16 +39,54 @@ export function classifyArticle(a){
     for(const[k,r]of Object.entries(RULES))if(r.test(publisherText)&&!publisherHits.includes(k))publisherHits.push(k);
     if(/\b(national|india|indian|domestic)\b/i.test(publisherText)&&!publisherHits.includes('National'))publisherHits.push('National');
   }
-  // Preserve publisher taxonomy and supplement it with topic keywords. A broad
-  // publisher label such as "India" should not hide a clear AI, health, or opinion topic.
+  // Categories that publishers rarely have dedicated sections for.
+  // These will always use keyword classification even when publisher categories exist.
+  const publisherRareCategories=['Muslims','Artificial Intelligence','Cricket','Bollywood','Startups','Automobile'];
+
+  // If publisher categories were found, use them as the primary source.
+  // Only supplement with keyword rules for categories publishers rarely categorize.
   const hits=[...publisherHits];
   const hay=(a.title||'')+' '+(a.summary||'');
-  for(const[k,r]of Object.entries(RULES))if(r.test(hay)&&!hits.includes(k))hits.push(k);
-  if(!hits.length&&NATIONAL.test(a.title||''))hits.push('National');
+
+  if(hits.length){
+    // Publisher categories exist - only apply keyword rules for rare categories
+    for(const[k,r]of Object.entries(RULES)){
+      if(hits.includes(k))continue;
+      if(publisherRareCategories.includes(k)&&r.test(hay))hits.push(k);
+    }
+  }else{
+    // No publisher categories found - use full keyword classification
+    for(const[k,r]of Object.entries(RULES))if(r.test(hay)&&!hits.includes(k))hits.push(k);
+    if(!hits.length&&NATIONAL.test(a.title||''))hits.push('National');
+  }
+
+  // Separate supplementary tags from primary categories
+  const supplementaryTags=[];
+  const primaryCategories=[];
+
+  // Define which categories are supplementary (can overlap)
+  const supplementaryCategories=['Muslims'];
+
+  // Sports and Entertainment can be supplementary when Cricket/Bollywood are present
+  if(hits.includes('Cricket')&&!hits.includes('Sports'))supplementaryTags.push('Sports');
+  if(hits.includes('Bollywood')&&!hits.includes('Entertainment'))supplementaryTags.push('Entertainment');
+
   // Keep the Muslims topic as an additional tag even when a publisher section
   // such as Politics or Opinion has already been assigned.
-  if(RULES.Muslims.test(hay)&&!hits.includes('Muslims'))hits.push('Muslims');
-  if(hits.includes('Cricket')&&!hits.includes('Sports'))hits.push('Sports');
-  if(hits.includes('Bollywood')&&!hits.includes('Entertainment'))hits.push('Entertainment');
-  return hits.length?hits:['General'];
+  if(RULES.Muslims.test(hay)&&!hits.includes('Muslims'))supplementaryTags.push('Muslims');
+
+  // Separate hits into primary and supplementary
+  for(const hit of hits){
+    if(supplementaryCategories.includes(hit)){
+      if(!supplementaryTags.includes(hit))supplementaryTags.push(hit);
+    }else if(!supplementaryTags.includes(hit)){
+      primaryCategories.push(hit);
+    }
+  }
+
+  // If no primary category found, use 'General'
+  const primary=primaryCategories[0]||'General';
+  const tags=[...primaryCategories.slice(1),...supplementaryTags];
+
+  return { primary, tags };
 }

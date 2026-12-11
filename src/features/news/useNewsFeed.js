@@ -79,9 +79,15 @@ function categoryButtons(articles, preferences, activeCategory, showingSaved) {
     const available = new Set();
     articles
       .filter(article => preferences.papers.includes(article.pid) && (!hours || (article.date && now - article.date <= hours * 36e5)))
-      .forEach(article => article.cats.forEach(category => {
-        if (CATEGORIES.includes(category) && category !== 'All News') available.add(category);
-      }));
+      .forEach(article => {
+        // Get all categories (primary + tags) for category availability
+        const allCats = article.cats && typeof article.cats === 'object' && article.cats.primary
+          ? [article.cats.primary, ...(article.cats.tags || [])]
+          : (Array.isArray(article.cats) ? article.cats : []);
+        allCats.forEach(category => {
+          if (CATEGORIES.includes(category) && category !== 'All News') available.add(category);
+        });
+      });
     categories = CATEGORIES.filter(category => available.has(category));
   }
   const showReset = !selected.length || selected.length > 1;
@@ -150,6 +156,15 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
       pub: source.name,
       cats: classifyArticle(article)
     }));
+    // Helper to get all categories for an article (primary + tags)
+    const getAllCategories = (article) => {
+      if (!article.cats) return [];
+      if (typeof article.cats === 'object' && article.cats.primary) {
+        return [article.cats.primary, ...(article.cats.tags || [])];
+      }
+      // Fallback for old format (array)
+      return Array.isArray(article.cats) ? article.cats : [];
+    };
 
     if (!sources.length) {
       setArticles([]);
@@ -261,7 +276,14 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
     const now = Date.now();
     return articles
       .filter(article => preferences.papers.includes(article.pid))
-      .filter(article => !categories.length || article.cats.some(category => categories.includes(category)))
+      .filter(article => {
+        if (!categories.length) return true;
+        // Check if article matches any selected category (primary or tags)
+        const allCats = article.cats && typeof article.cats === 'object' && article.cats.primary
+          ? [article.cats.primary, ...(article.cats.tags || [])]
+          : (Array.isArray(article.cats) ? article.cats : []);
+        return allCats.some(category => categories.includes(category));
+      })
       .filter(article => !hours || (article.date && now - article.date <= hours * 36e5))
       .sort((left, right) => (right.date || 0) - (left.date || 0));
   }, [articles, preferences, showingSaved, savedArticles]);
@@ -270,7 +292,14 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
     if (showingSaved) return selectedArticles;
     const query = search.trim().toLowerCase();
     return selectedArticles
-      .filter(article => !activeCategory || article.cats.includes(activeCategory))
+      .filter(article => {
+        if (!activeCategory) return true;
+        // Check if article matches active category (primary or tags)
+        const allCats = article.cats && typeof article.cats === 'object' && article.cats.primary
+          ? [article.cats.primary, ...(article.cats.tags || [])]
+          : (Array.isArray(article.cats) ? article.cats : []);
+        return allCats.includes(activeCategory);
+      })
       .filter(article => !query || `${article.title} ${article.summary}`.toLowerCase().includes(query));
   }, [selectedArticles, search, activeCategory, showingSaved]);
 
