@@ -3686,8 +3686,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4V5a1 1 0 0 1 1-1Z"/></svg></div><h2 id="removeBookmarkTitle">Remove this bookmark?</h2></div>
           <p className="auth-intro" id="removeBookmarkDescription">Remove the bookmark from “{bookmarkPendingRemoval.title}”? The book will be removed from your Library and will open from your last-read page instead.</p>
           <div className="account-confirm-actions">
-            <button className="btn" type="button" onClick={() => setBookmarkPendingRemoval(null)} disabled={bookmarkSaving}>Keep bookmark</button>
-            <button className="btn primary" type="button" onClick={confirmRemoveBookmark} disabled={bookmarkSaving}>{bookmarkSaving ? 'Removing…' : 'Remove bookmark'}</button>
+            <button className="btn" type="button" onClick={() => setBookmarkPendingRemoval(null)} disabled={bookmarkSaving}>Keep</button>
+            <button className="btn primary" type="button" onClick={confirmRemoveBookmark} disabled={bookmarkSaving}>{bookmarkSaving ? 'Removing…' : 'Remove'}</button>
           </div>
         </section>
       </div>,
