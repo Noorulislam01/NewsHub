@@ -106,6 +106,10 @@ export function AuthProvider({ children }) {
     });
     if (error) {
       console.error('[Password Reset] Error:', error);
+      // Handle rate limiting specifically
+      if (error.message?.includes('Too Many Requests') || error.message?.includes('only request this after')) {
+        throw new Error('Please wait a moment before requesting another password reset email.');
+      }
       // Don't throw error for password reset - always show success message for security
       // (prevents email enumeration attacks)
       if (!error.message?.includes('User not found')) {
