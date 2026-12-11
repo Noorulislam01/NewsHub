@@ -943,6 +943,9 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-dictionary-popover>header .reader-dictionary-close:hover{border-color:var(--accent);color:var(--accent)}
 .reader-dictionary-popover>header .reader-dictionary-close:active{transform:scale(.86)}
 .reader-dictionary-popover>header .reader-dictionary-close:focus{outline:none}
+.reader-dictionary-popover>header .reader-dictionary-audio{flex:none;display:grid;place-items:center;width:24px;height:24px;margin:0;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--chip);color:var(--mute);font-size:14px;line-height:1;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background-color .2s ease,border-color .2s ease,color .2s ease,transform .18s cubic-bezier(.22,.61,.36,1)}
+.reader-dictionary-popover>header .reader-dictionary-audio:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--chip));color:var(--accent)}
+.reader-dictionary-popover>header .reader-dictionary-audio:active{transform:scale(.86)}
 .reader-dictionary-popover>p{margin:8px 0;color:var(--mute)}
 .reader-dictionary-popover ol{display:grid;gap:10px;margin:0;padding:0;list-style:none}
 .reader-dictionary-popover li{padding-top:9px;border-top:1px solid var(--line)}

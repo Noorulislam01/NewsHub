@@ -155,7 +155,97 @@ async function fetchUrduWiktionary(word, signal) {
   return { phonetic: '', definitions };
 }
 
+// Merriam-Webster Collegiate Dictionary API
+// Requires MERRIAM_WEBSTER_API_KEY environment variable
+async function fetchMerriamWebster(word, signal) {
+  const apiKey = import.meta.env.VITE_MERRIAM_WEBSTER_API_KEY;
+  if (!apiKey) return null;
+
+  try {
+    const response = await fetch(`https://www.dictionaryapi.com/api/v3/references/collegiate/json/${encodeURIComponent(word)}?key=${apiKey}`, { signal });
+    if (!response.ok) return null;
+
+    const data = await response.json();
+    if (!Array.isArray(data) || data.length === 0) return null;
+
+    const exactMatch = data.find(entry => {
+      const headword = entry?.hwi?.hw?.replace(/\*/g, '')?.toLowerCase();
+      return headword === word.toLowerCase();
+    });
+
+    const entry = exactMatch || data[0];
+    const definitions = [];
+    const phonetic = entry?.hwi?.hw?.replace(/\*/g, '·') || '';
+    const shortDefs = entry?.shortdef || [];
+
+    if (shortDefs.length > 0) {
+      const partOfSpeech = entry?.fl || 'unknown';
+      shortDefs.slice(0, 5).forEach(def => {
+        definitions.push({ partOfSpeech, definition: def });
+      });
+    }
+
+    const audio = entry?.hwi?.prs?.[0]?.sound?.audio;
+    const audioUrl = audio ? `https://media.merriam-webster.com/audio/prons/en/us/mp3/${audio[0]}/${audio}.mp3` : null;
+
+    if (!definitions.length) return null;
+
+    return {
+      phonetic,
+      definitions,
+      audioUrl,
+      matchedWord: entry?.hwi?.hw?.replace(/\*/g, '') || word
+    };
+  } catch {
+    return null;
+  }
+}
+
 const DICTIONARY_SOURCES = [
+  {
+    id: 'merriam-webster',
+    label: 'Merriam-Webster',
+    async lookup(word, signal) {
+      const apiKey = import.meta.env.VITE_MERRIAM_WEBSTER_API_KEY;
+      if (!apiKey) {
+        return {
+          phonetic: '',
+          definitions: [{
+            partOfSpeech: 'Setup Required',
+            definition: 'Merriam-Webster API key not configured. Add VITE_MERRIAM_WEBSTER_API_KEY to your .env file.'
+          }],
+          translations: []
+        };
+      }
+
+      const result = await fetchMerriamWebster(word, signal);
+      if (!result) {
+        return {
+          phonetic: '',
+          definitions: [{
+            partOfSpeech: 'Error',
+            definition: 'Failed to fetch definition.'
+          }],
+          translations: []
+        };
+      }
+
+      const definitions = result.definitions;
+      if (result.matchedWord && result.matchedWord.toLowerCase() !== word.toLowerCase()) {
+        definitions.unshift({
+          partOfSpeech: 'Note',
+          definition: `Showing results for "${result.matchedWord}" (close match to "${word}")`
+        });
+      }
+
+      return {
+        phonetic: result.phonetic,
+        definitions,
+        audioUrl: result.audioUrl,
+        translations: []
+      };
+    }
+  },
   { id: 'free-dictionary', label: 'Free Dictionary', lookup: fetchFreeDictionary },
   { id: 'wiktionary', label: 'Wiktionary', lookup: fetchWiktionaryDefinitions },
   { id: 'datamuse', label: 'Datamuse', lookup: fetchDatamuseDefinitions },
@@ -2921,6 +3011,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (!pending.length) return;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+
+    // Fetch Merriam-Webster audio pronunciation for the word
+    const audioKey = `merriam-audio:${wordKey}`;
+    const audioPromise = !dictionaryCache.has(audioKey)
+      ? fetchMerriamWebster(normalizedWord, controller.signal)
+          .then(result => {
+            if (result?.audioUrl) {
+              dictionaryCache.set(audioKey, { audioUrl: result.audioUrl });
+            }
+          })
+          .catch(() => {})
+      : Promise.resolve();
+
     // Results land independently, so a slow or failing source never blocks the others.
     const settle = (source, patch) => {
       if (requestId !== dictionaryRequestIdRef.current) return;
@@ -2928,17 +3031,20 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         ? { ...current, results: current.results.map(item => item.sourceId === source.id ? { ...item, ...patch } : item) }
         : current);
     };
-    await Promise.allSettled(pending.map(async source => {
-      try {
-        const value = await source.lookup(normalizedWord, controller.signal);
-        if (!value) { settle(source, { loading: false, error: `No definition found in ${source.label}.` }); return; }
-        const result = { ...value, sourceId: source.id };
-        dictionaryCache.set(`${source.id}:${wordKey}`, result);
-        settle(source, { ...result, loading: false, error: '' });
-      } catch {
-        settle(source, { loading: false, error: controller.signal.aborted ? `${source.label} took too long to respond.` : `Couldn’t reach ${source.label}.` });
-      }
-    }));
+    await Promise.allSettled([
+      ...pending.map(async source => {
+        try {
+          const value = await source.lookup(normalizedWord, controller.signal);
+          if (!value) { settle(source, { loading: false, error: `No definition found in ${source.label}.` }); return; }
+          const result = { ...value, sourceId: source.id };
+          dictionaryCache.set(`${source.id}:${wordKey}`, result);
+          settle(source, { ...result, loading: false, error: '' });
+        } catch {
+          settle(source, { loading: false, error: controller.signal.aborted ? `${source.label} took too long to respond.` : `Couldn’t reach ${source.label}.` });
+        }
+      }),
+      audioPromise
+    ]);
     window.clearTimeout(timeoutId);
   }
 
@@ -3398,7 +3504,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     </>}
     {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}${dictionaryMenuOpen && !dictionaryMenuClosing ? ' is-menu-open' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
       <header>
-        <div><h2>{dictionaryLookup.word}</h2></div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <h2>{dictionaryLookup.word}</h2>
+          <button type="button" className="reader-dictionary-audio" onClick={() => {
+            const wordKey = dictionaryLookup.word.toLocaleLowerCase();
+            const audioData = dictionaryCache.get(`merriam-audio:${wordKey}`);
+            if (audioData?.audioUrl) {
+              const audio = new Audio(audioData.audioUrl);
+              audio.play().catch(err => console.error('Audio play error:', err));
+            } else {
+              console.error('Audio not yet loaded for this word');
+            }
+          }} title="Play pronunciation">🔊</button>
+        </div>
         <button ref={dictionaryMenuButtonRef} type="button" className="reader-dictionary-source reader-dictionary-source-menu" aria-label="Choose dictionaries" title="Choose dictionaries" aria-haspopup="listbox" aria-expanded={dictionaryMenuOpen && !dictionaryMenuClosing} onClick={toggleDictionaryMenu} />
         <button type="button" className="reader-dictionary-close" aria-label="Close definition" onClick={closeReaderDictionary}>×</button>
       </header>
