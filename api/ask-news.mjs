@@ -173,8 +173,8 @@ async function generateAnswer(question, stories, history = []) {
   if (!apiKey) throw Object.assign(new Error('AI service is not configured.'), { status: 503 });
 
   const models = [...new Set([
-    process.env.GEMINI_MODEL || 'gemini-2.0-flash-exp',
-    process.env.GEMINI_FALLBACK_MODEL || 'gemini-1.5-flash'
+    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite'
   ])];
   const system = [
     'You answer questions using a small set of recent news excerpts and research paper records for One News Hub.',

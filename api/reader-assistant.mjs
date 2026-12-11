@@ -45,8 +45,8 @@ async function handle(request) {
   if (!apiKey) return json(503, { error: 'Gemini is not configured for the book assistant.' });
 
   const models = [...new Set([
-    process.env.GEMINI_MODEL || 'gemini-2.0-flash-exp',
-    process.env.GEMINI_FALLBACK_MODEL || 'gemini-1.5-flash'
+    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite'
   ])];
   const system = [
     'You are Gemini, a helpful general-purpose assistant inside a personal PDF reader.',

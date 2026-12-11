@@ -2,8 +2,8 @@
 // Uses GEMINI_API_KEY first, then configured AI Gateway or Anthropic credentials as fallbacks.
 // Optional: GEMINI_MODEL (default below), ALLOWED_ORIGIN (the deployed site origin).
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.0-flash-exp';
-const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-1.5-flash';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite';
 const CLAUDE_MODEL = 'claude-haiku-5-5';
 const MAX_ARTICLE_CHARS = 9000; // shorter input = fewer tokens per minute used
 
