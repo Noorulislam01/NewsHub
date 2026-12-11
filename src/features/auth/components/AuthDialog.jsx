@@ -87,7 +87,8 @@ export default function AuthDialog({
     }
 
     const trimmedEmail = email.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    // Only validate email when the email field is shown (not in recovery mode)
+    if (mode !== 'recovery' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setError('Please enter a valid email address.');
       return;
     }
@@ -123,7 +124,10 @@ export default function AuthDialog({
         errorMessage.includes('User already registered') ||
         errorMessage.includes('email is already registered');
       
-      if (mode === 'signup' && isDuplicateEmail) {
+      // For password reset, always show success message for security (prevents email enumeration)
+      if (mode === 'reset') {
+        setMessage('If an account uses that email, password reset instructions have been sent.');
+      } else if (mode === 'signup' && isDuplicateEmail) {
         setError('This email is already registered. Please sign in instead.');
         setMode('signin');
       } else {

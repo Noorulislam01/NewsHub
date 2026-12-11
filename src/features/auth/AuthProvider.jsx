@@ -101,7 +101,11 @@ export function AuthProvider({ children }) {
     const { error } = await client.auth.resetPasswordForEmail(email, {
       redirectTo: window.location.origin
     });
-    if (error) throw error;
+    // Don't throw error for password reset - always show success message for security
+    // (prevents email enumeration attacks)
+    if (error && !error.message?.includes('User not found')) {
+      throw error;
+    }
   }, [requireClient]);
 
   const updatePassword = useCallback(async password => {
