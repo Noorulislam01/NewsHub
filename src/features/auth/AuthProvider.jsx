@@ -42,12 +42,50 @@ export function AuthProvider({ children }) {
 
   const signUp = useCallback(async (email, password) => {
     const client = requireClient();
+    
+    // Check if email already exists by attempting sign-in with dummy password
+    // This is a workaround for Supabase not enforcing unique emails
+    try {
+      const { error: checkError } = await client.auth.signInWithPassword({ 
+        email, 
+        password: 'check-existing-account-12345' 
+      });
+      
+      // If we get "Invalid login credentials", email exists but password is wrong
+      // If we get "User not found", email doesn't exist
+      if (checkError?.message?.includes('Invalid login credentials')) {
+        throw new Error('This email is already registered. Please sign in instead.');
+      }
+    } catch (checkError) {
+      // If it's our duplicate email error, rethrow it
+      if (checkError?.message?.includes('already registered')) {
+        throw checkError;
+      }
+      // Otherwise continue with sign-up
+    }
+    
     const { data, error } = await client.auth.signUp({
       email,
       password,
       options: { emailRedirectTo: window.location.origin }
     });
-    if (error) throw error;
+    if (error) {
+      const errorMessage = error.message || '';
+      const errorCode = error.code || '';
+      const isDuplicateEmail = 
+        errorMessage.includes('already registered') || 
+        errorMessage.includes('already exists') || 
+        errorMessage.includes('duplicate') ||
+        errorMessage.includes('User already registered') ||
+        errorMessage.includes('email is already registered') ||
+        errorCode === 'user_already_exists' ||
+        errorCode === 'email_exists';
+      
+      if (isDuplicateEmail) {
+        throw new Error('This email is already registered. Please sign in instead.');
+      }
+      throw error;
+    }
     return data;
   }, [requireClient]);
 

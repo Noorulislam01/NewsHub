@@ -86,6 +86,12 @@ export default function AuthDialog({
       return;
     }
 
+    const trimmedEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
     if ((mode === 'signup' || mode === 'recovery') && password !== confirmPassword) {
       setError('The passwords do not match.');
       return;
@@ -94,14 +100,14 @@ export default function AuthDialog({
     setBusy(true);
     try {
       if (mode === 'signin') {
-        await onSignIn(email.trim(), password);
+        await onSignIn(trimmedEmail, password);
         onSuccess();
       } else if (mode === 'signup') {
-        const result = await onSignUp(email.trim(), password);
+        const result = await onSignUp(trimmedEmail, password);
         if (result.session) onSuccess();
         else setMessage('Account created. Check your email for a confirmation link, then sign in.');
       } else if (mode === 'reset') {
-        await onSendPasswordReset(email.trim());
+        await onSendPasswordReset(trimmedEmail);
         setMessage('If an account uses that email, password reset instructions have been sent.');
       } else {
         await onUpdatePassword(password);
@@ -109,7 +115,20 @@ export default function AuthDialog({
         window.setTimeout(onSuccess, 900);
       }
     } catch (requestError) {
-      setError(requestError?.message || 'Account request failed. Please try again.');
+      const errorMessage = requestError?.message || 'Account request failed. Please try again.';
+      const isDuplicateEmail = 
+        errorMessage.includes('already registered') || 
+        errorMessage.includes('already exists') || 
+        errorMessage.includes('duplicate') ||
+        errorMessage.includes('User already registered') ||
+        errorMessage.includes('email is already registered');
+      
+      if (mode === 'signup' && isDuplicateEmail) {
+        setError('This email is already registered. Please sign in instead.');
+        setMode('signin');
+      } else {
+        setError(errorMessage);
+      }
     } finally {
       setBusy(false);
     }
