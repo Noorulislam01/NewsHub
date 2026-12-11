@@ -98,13 +98,21 @@ export function AuthProvider({ children }) {
 
   const sendPasswordReset = useCallback(async email => {
     const client = requireClient();
+    const redirectUrl = window.location.origin;
+    console.log('[Password Reset] Requesting reset for:', email);
+    console.log('[Password Reset] Redirect URL:', redirectUrl);
     const { error } = await client.auth.resetPasswordForEmail(email, {
-      redirectTo: window.location.origin
+      redirectTo: redirectUrl
     });
-    // Don't throw error for password reset - always show success message for security
-    // (prevents email enumeration attacks)
-    if (error && !error.message?.includes('User not found')) {
-      throw error;
+    if (error) {
+      console.error('[Password Reset] Error:', error);
+      // Don't throw error for password reset - always show success message for security
+      // (prevents email enumeration attacks)
+      if (!error.message?.includes('User not found')) {
+        throw error;
+      }
+    } else {
+      console.log('[Password Reset] Request successful - email should be sent');
     }
   }, [requireClient]);
 
