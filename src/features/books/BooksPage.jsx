@@ -45,9 +45,11 @@ function stripDictionaryHtml(value) {
   return (holder.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
-function extractUrduTranslations(wikitext) {
+// Wiktionary translation tables ({{t|xx|...}}, {{tt|xx|...}}, {{t+|xx|...}}) are keyed by
+// language code, so a single extractor serves every target language (Urdu, Hindi, …).
+function extractLanguageTranslations(wikitext, code) {
   const found = [];
-  const pattern = /\{\{t[^|}]*\|ur\|([^}|]+)/g;
+  const pattern = new RegExp(`\\{\\{t[^|}]*\\|${code}\\|([^}|]+)`, 'g');
   let match;
   while ((match = pattern.exec(String(wikitext || '')))) {
     const value = match[1].replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2').replace(/<[^>]+>/g, '').replace(/'{2,}/g, '').trim();
@@ -100,14 +102,14 @@ async function fetchWiktionaryRevisions(title, signal) {
   return page && page.missing === undefined ? page.revisions?.[0]?.slots?.main?.content || '' : '';
 }
 
-async function fetchUrduTranslation(word, signal) {
+async function fetchWiktionaryTranslation(word, code, signal) {
   const [mainContent, subpageContent] = await Promise.all([
     fetchWiktionaryRevisions(word, signal).catch(() => ''),
     fetchWiktionaryRevisions(`${word}/translations`, signal).catch(() => '')
   ]);
-  const found = extractUrduTranslations(mainContent);
+  const found = extractLanguageTranslations(mainContent, code);
   if (found.length) return found;
-  return extractUrduTranslations(subpageContent);
+  return extractLanguageTranslations(subpageContent, code);
 }
 
 // Wiktionary only stores an Urdu translation for some words, so a machine translation is
@@ -213,10 +215,19 @@ async function fetchMerriamWebster(word, signal) {
   }
 }
 
+// The chooser groups its sources so the picked target language is obvious at a glance:
+// English → English sources define the word, the Hindi/Urdu groups translate it.
+const DICTIONARY_GROUPS = [
+  { id: 'english-english', label: 'English → English' },
+  { id: 'english-hindi', label: 'English → Hindi' },
+  { id: 'english-urdu', label: 'English → Urdu' }
+];
+
 const DICTIONARY_SOURCES = [
   {
     id: 'merriam-webster',
     label: 'Merriam-Webster',
+    group: 'english-english',
     async lookup(word, signal) {
       const apiKey = import.meta.env.VITE_MERRIAM_WEBSTER_API_KEY;
       if (!apiKey) {
@@ -258,23 +269,70 @@ const DICTIONARY_SOURCES = [
       };
     }
   },
-  { id: 'free-dictionary', label: 'Free Dictionary', lookup: fetchFreeDictionary },
-  { id: 'wiktionary', label: 'Wiktionary', lookup: fetchWiktionaryDefinitions },
-  { id: 'datamuse', label: 'Datamuse', lookup: fetchDatamuseDefinitions },
-  { id: 'urdu-wiktionary', label: 'Urdu Wiktionary', lookup: fetchUrduWiktionary },
+  { id: 'free-dictionary', label: 'Free Dictionary', group: 'english-english', lookup: fetchFreeDictionary },
+  { id: 'wiktionary', label: 'Wiktionary', group: 'english-english', lookup: fetchWiktionaryDefinitions },
+  { id: 'datamuse', label: 'Datamuse', group: 'english-english', lookup: fetchDatamuseDefinitions },
+  { id: 'urdu-wiktionary', label: 'Urdu Wiktionary', group: 'english-urdu', lookup: fetchUrduWiktionary },
   {
     id: 'wiktionary-urdu',
     label: 'English → Urdu',
+    group: 'english-urdu',
     // English → Urdu also carries the English definitions, so a word with no Urdu entry
     // still shows a meaning instead of an empty card.
     async lookup(word, signal) {
       const [wiktionaryTranslations, english] = await Promise.all([
-        fetchUrduTranslation(word, signal).catch(() => []),
+        fetchWiktionaryTranslation(word, 'ur', signal).catch(() => []),
         fetchWiktionaryDefinitions(word, signal).catch(() => null)
       ]);
       const translations = wiktionaryTranslations.length ? wiktionaryTranslations : await fetchUrduMachineTranslation(word, signal).catch(() => []);
       if (!translations.length && !english?.definitions?.length) return null;
       return { phonetic: english?.phonetic || '', definitions: english?.definitions || [], translations: translations.length ? [{ language: 'Urdu', text: translations.join('، ') }] : [] };
+    }
+  },
+  {
+    id: 'wiktionary-hindi',
+    label: 'English → Hindi',
+    group: 'english-hindi',
+    // A real dictionary source: Wiktionary's Hindi translations ({{t|hi|...}}), not machine
+    // translation. The English definitions ride along so a word with no Hindi entry still
+    // shows a meaning instead of an empty card.
+    async lookup(word, signal) {
+      const [translations, english] = await Promise.all([
+        fetchWiktionaryTranslation(word, 'hi', signal).catch(() => []),
+        fetchWiktionaryDefinitions(word, signal).catch(() => null)
+      ]);
+      if (!translations.length && !english?.definitions?.length) return null;
+      return {
+        phonetic: english?.phonetic || '',
+        definitions: english?.definitions || [],
+        translations: translations.length ? [{ language: 'Hindi', text: translations.join(', ') }] : []
+      };
+    }
+  },
+  {
+    id: 'hinkhoj',
+    label: 'Hinkhoj',
+    group: 'english-hindi',
+    // HinKhoj is a proper English → Hindi dictionary, but it publishes no API and sends no
+    // CORS headers, so the lookup runs through our own /api/hinkhoj proxy. Each sense comes
+    // back with its part of speech and is grouped here into a single "Hindi" line.
+    async lookup(word, signal) {
+      const response = await fetch(`/api/hinkhoj?word=${encodeURIComponent(word)}`, { signal });
+      if (!response.ok) return null;
+      const data = await response.json().catch(() => null);
+      const meanings = Array.isArray(data?.meanings) ? data.meanings : [];
+      if (!meanings.length) return null;
+      const byPart = new Map();
+      for (const { hindi, partOfSpeech } of meanings) {
+        const key = partOfSpeech || '';
+        if (!byPart.has(key)) byPart.set(key, []);
+        const list = byPart.get(key);
+        if (!list.includes(hindi)) list.push(hindi);
+      }
+      const text = [...byPart.entries()]
+        .map(([part, list]) => (part ? `${part}: ${list.join(', ')}` : list.join(', ')))
+        .join(' · ');
+      return { phonetic: '', definitions: [], translations: [{ language: 'Hindi', text }] };
     }
   }
 ];
@@ -1584,7 +1642,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // More than one dictionary can be active at once, so a word can be looked up in
   // several sources in parallel and every meaning is shown side by side.
   const [dictionarySources, setDictionarySources] = useState([DEFAULT_DICTIONARY_SOURCE]);
-  const [dictionaryMenuTick, setDictionaryMenuTick] = useState(0);
   const [dictionaryMenuOpen, setDictionaryMenuOpen] = useState(false);
   const [dictionaryMenuClosing, setDictionaryMenuClosing] = useState(false);
   const [dictionaryMenuPosition, setDictionaryMenuPosition] = useState(null);
@@ -1647,7 +1704,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const dictionaryPopoverRef = useRef(null);
   const dictionaryMenuButtonRef = useRef(null);
   const dictionaryMenuRef = useRef(null);
-  const dictionaryMenuAutoTimerRef = useRef(0);
   const dictionaryMenuCloseTimerRef = useRef(0);
   const readerTouchStartRef = useRef(null);
   const readerLastTapRef = useRef(null);
@@ -1764,10 +1820,16 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         return;
       }
       if (event.type === 'pointercancel') {
+        // Mobile fires pointercancel as soon as a touch turns into a scroll gesture, so a
+        // drag over the card or the open list must never dismiss the lookup. The lookup's
+        // text selection (dropped when the list opens) can no longer identify that gesture,
+        // so the marker the pointerdown leaves on the card is used instead.
+        const startedOnCard = dictionaryPointerSelectionRef.current === null;
+        dictionaryPointerSelectionRef.current = null;
+        if (startedOnCard) return;
         const selection = window.getSelection?.();
         const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
         const selectedText = selection?.toString().trim();
-        dictionaryPointerSelectionRef.current = null;
         if (selectedText && selectedRange && readableSurfaceFor(selectedRange.commonAncestorContainer)) {
           // Mobile browsers may cancel the original pointer when long-press
           // enters native text selection. Keep the lookup open so its handles
@@ -1780,7 +1842,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         return;
       }
       if (event.type === 'scroll' && dictionaryPointerSelectionRef.current !== null && dictionaryPointerSelectionChangedRef.current) return;
-      if (event.type === 'scroll' && dictionaryPopoverRef.current?.contains(event.target)) return;
+      // Scrolling inside the card or the source list is a normal interaction. The list is a
+      // portal on document.body, so it isn't inside the card's ref and would otherwise count
+      // as an outside scroll and dismiss everything mid-gesture.
+      if (event.type === 'scroll' && (dictionaryPopoverRef.current?.contains(event.target) || dictionaryMenuRef.current?.contains(event.target))) return;
       if (event.type === 'scroll' || event.type === 'resize') closeReaderDictionary();
     };
     document.addEventListener('pointerdown', dismiss);
@@ -1798,15 +1863,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       window.removeEventListener('resize', dismiss);
     };
   }, [dictionaryLookup]);
-
-  // The dictionary list is a quick picker, so it fades back out a few seconds after the
-  // last interaction instead of waiting for the user to dismiss it. Toggling a source
-  // counts as activity (dictionaryMenuTick) so the list lingers while picking several.
-  useEffect(() => {
-    if (!dictionaryMenuOpen || dictionaryMenuClosing) return undefined;
-    const timer = window.setTimeout(() => closeDictionaryMenu(), 4500);
-    return () => window.clearTimeout(timer);
-  }, [dictionaryMenuOpen, dictionaryMenuClosing, dictionaryMenuTick]);
 
   useEffect(() => {
     const updateForSelection = () => {
@@ -2667,6 +2723,11 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       saveHighlight(range, surface, highlightColor, surfacePageNumber(surface));
     }
     highlightRangeRef.current = null;
+    // Done ends the pick, so the native selection it came from is dropped here. Its two
+    // drag handles are painted by the platform above every page element, and the deferred
+    // clear in saveHighlight is skipped whenever a pointer is down — leaving them on
+    // screen to pile up over the next highlight. Clearing on disarm removes them for good.
+    selection?.removeAllRanges();
     setHighlightMode(false);
   }
 
@@ -3098,6 +3159,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const normalizedWord = String(word || '').trim().replace(/^['’\-]+|['’\-]+$/g, '');
     if (!normalizedWord || normalizedWord.length > 60) return;
     if (!options.keepMenu) setDictionaryMenuOpen(false);
+    // The highlight menu and the dictionary card sit in the same spot, so the card takes
+    // over: the colour picker must never linger on top of the definition.
+    setHighlightMenu(null);
     // Every active dictionary is queried at once, so one word can show several
     // independent meanings. At least one source is always kept selected.
     const requested = Array.isArray(options.sourceIds) ? options.sourceIds : dictionarySources;
@@ -3192,8 +3256,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       next = [...dictionarySources, nextId];
     }
     setDictionarySources(next);
-    // Restart the auto-dismiss countdown so the list stays while several are picked.
-    setDictionaryMenuTick(tick => tick + 1);
     const current = dictionaryLookup;
     if (current?.word && current.anchorRect) showWordDefinition(current.word, current.anchorRect, { sourceIds: next, keepMenu: true });
   }
@@ -3212,15 +3274,20 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const edge = 10;
     const width = popoverRect.width;
     const left = Math.max(edge, Math.min(popoverRect.left, window.innerWidth - edge - width));
-    const desiredHeight = DICTIONARY_SOURCES.length * 42 + 12;
+    // Each entry is ~42px and every group adds a small label row, so the list is measured
+    // tall enough to show all of them at once when the viewport has room.
+    const desiredHeight = DICTIONARY_SOURCES.length * 42 + DICTIONARY_GROUPS.length * 30 + 12;
     const spaceBelow = Math.max(0, window.innerHeight - buttonRect.bottom - gap - edge);
     const spaceAbove = Math.max(0, buttonRect.top - gap - edge);
     const placeBelow = spaceBelow >= desiredHeight || spaceBelow >= spaceAbove;
     const maxHeight = Math.max(48, Math.min(desiredHeight, placeBelow ? spaceBelow : spaceAbove));
     const top = placeBelow ? buttonRect.bottom + gap : Math.max(edge, buttonRect.top - gap - maxHeight);
-    window.clearTimeout(dictionaryMenuAutoTimerRef.current);
     window.clearTimeout(dictionaryMenuCloseTimerRef.current);
     setDictionaryMenuClosing(false);
+    // The list covers the card, and the platform draws its own text-selection handles (plus
+    // Chrome's tap-to-search bar) above every page element, so they floated over the options.
+    // Dropping the selection the lookup came from removes them.
+    window.getSelection()?.removeAllRanges();
     setDictionaryMenuPosition({ top, left, width, maxHeight });
     setDictionaryMenuOpen(true);
   }
@@ -3228,7 +3295,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // Closing plays a short fade-out first, then unmounts the list so it never just
   // blinks away.
   function closeDictionaryMenu() {
-    window.clearTimeout(dictionaryMenuAutoTimerRef.current);
     window.clearTimeout(dictionaryMenuCloseTimerRef.current);
     setDictionaryMenuClosing(true);
     dictionaryMenuCloseTimerRef.current = window.setTimeout(() => {
@@ -3307,6 +3373,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   function openHighlightMenuAt(id, x, y) {
     window.getSelection()?.removeAllRanges();
+    // The two popovers share the same space, so picking a highlight closes any open
+    // definition first instead of leaving the colour picker hidden behind it.
+    closeReaderDictionary();
     setHighlightMenu({ id, x, y });
   }
 
@@ -3633,7 +3702,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         </div>}
       </div>
     </>}
-    {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}${dictionaryMenuOpen && !dictionaryMenuClosing ? ' is-menu-open' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
+    {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
       <header>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <h2>{dictionaryLookup.word}</h2>
@@ -3664,14 +3733,21 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     </aside>}
     {dictionaryMenuOpen && dictionaryMenuPosition && createPortal(
       <div className={`reader-dictionary-menu${dictionaryMenuClosing ? ' is-closing' : ''}`} ref={dictionaryMenuRef} role="listbox" aria-multiselectable="true" aria-label="Choose dictionaries" style={{ top: `${dictionaryMenuPosition.top}px`, left: `${dictionaryMenuPosition.left}px`, width: `${dictionaryMenuPosition.width}px`, maxHeight: `${dictionaryMenuPosition.maxHeight}px` }}>
-        {DICTIONARY_SOURCES.map(source => {
-          const active = dictionarySources.includes(source.id);
-          return <button key={source.id} type="button" role="option" aria-selected={active} className={active ? 'is-active' : ''} onClick={() => toggleDictionarySource(source.id)}><span className="reader-dictionary-menu-check" aria-hidden="true">{active ? '✓' : ''}</span>{source.label}</button>;
+        {DICTIONARY_GROUPS.map(group => {
+          const sources = DICTIONARY_SOURCES.filter(source => source.group === group.id);
+          if (!sources.length) return null;
+          return <div className="reader-dictionary-menu-group" role="group" aria-label={group.label} key={group.id}>
+            <span className="reader-dictionary-menu-group-label" aria-hidden="true">{group.label}</span>
+            {sources.map(source => {
+              const active = dictionarySources.includes(source.id);
+              return <button key={source.id} type="button" role="option" aria-selected={active} className={active ? 'is-active' : ''} onClick={() => toggleDictionarySource(source.id)}><span className="reader-dictionary-menu-check" aria-hidden="true">{active ? '✓' : ''}</span>{source.label}</button>;
+            })}
+          </div>;
         })}
       </div>,
       document.body
     )}
-    {highlightMenu && documentHandle && (() => {
+    {highlightMenu && documentHandle && !dictionaryLookup && (() => {
       const current = highlightsRef.current.find(item => item.id === highlightMenu.id);
       return <div className="reader-highlight-menu" role="dialog" aria-label="Highlight options">
         <div className="reader-highlight-menu-head">

@@ -935,7 +935,7 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-dictionary-popover.is-mobile-pdf-lookup{border-radius:18px;box-shadow:0 10px 32px rgba(0,0,0,.32)}
 .reader-dictionary-popover{scrollbar-width:none;-ms-overflow-style:none}
 .reader-dictionary-popover::-webkit-scrollbar{display:none;width:0;height:0}
-.reader-dictionary-popover>header{position:sticky;top:-14px;inset-inline:auto;z-index:2;display:flex;align-items:center;gap:8px;min-height:30px;margin:-14px -16px 10px;padding:14px 16px 10px;border:0;border-radius:15px 15px 0 0;background:var(--surface);color:inherit}
+.reader-dictionary-popover>header{position:sticky;top:-14px;inset-inline:auto;z-index:2;display:flex;align-items:center;gap:8px;min-height:30px;margin:-14px -16px 10px;padding:14px 16px 10px;border:0;border-bottom:1px solid var(--line);border-radius:15px 15px 0 0;background:var(--surface);color:inherit}
 .reader-dictionary-popover>header>div{flex:1 1 auto;min-width:0}
 .reader-dictionary-popover>header h2{margin:0;font-size:1.12rem;line-height:1.25;overflow-wrap:anywhere}
 .reader-dictionary-popover>header span{display:block;margin-top:3px;color:var(--mute);font-size:.82rem}
@@ -962,17 +962,18 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-dictionary-source:active{transform:scale(.9)}
 .reader-dictionary-source[aria-expanded=true]{border-color:var(--accent);background-color:color-mix(in srgb,var(--accent) 14%,var(--chip));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
 .reader-dictionary-source-menu{display:grid}
-.reader-dictionary-menu{position:fixed;z-index:400;display:grid;gap:2px;overflow:auto;overscroll-behavior:contain;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 30px rgba(0,0,0,.3);transform-origin:top center;animation:reader-dictionary-menu-in .18s cubic-bezier(.22,.61,.36,1)}
+.reader-dictionary-menu{position:fixed;z-index:400;display:grid;gap:2px;overflow:auto;overscroll-behavior:contain;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 30px rgba(0,0,0,.3);transform-origin:top center;animation:reader-dictionary-menu-in .18s cubic-bezier(.22,.61,.36,1);scrollbar-width:none;-ms-overflow-style:none}
+.reader-dictionary-menu::-webkit-scrollbar{display:none;width:0;height:0}
 @keyframes reader-dictionary-menu-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
 .reader-dictionary-menu.is-closing{animation:reader-dictionary-menu-out .18s cubic-bezier(.22,.61,.36,1) forwards;pointer-events:none}
 @keyframes reader-dictionary-menu-out{from{opacity:1;transform:translateY(0) scale(1)}to{opacity:0;transform:translateY(-6px) scale(.96)}}
 .reader-dictionary-menu button{-webkit-appearance:none;appearance:none;display:flex;align-items:center;gap:8px;width:100%;margin:0;padding:9px 10px;border:0;border-radius:8px;background:none;color:var(--ink);text-align:start;font-size:.9rem;line-height:1.3;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background .15s ease,color .15s ease}
 .reader-dictionary-menu button:hover{background:var(--chip)}
 .reader-dictionary-menu button.is-active{background:var(--chip);color:var(--accent);font-weight:700}
+.reader-dictionary-menu-group{display:grid;gap:2px}
+.reader-dictionary-menu-group+.reader-dictionary-menu-group{margin-top:4px;padding-top:6px;border-top:1px solid var(--line)}
+.reader-dictionary-menu-group-label{padding:4px 10px 2px;color:var(--mute);font-size:.72rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
 @media (max-width:760px){.reader-dictionary-popover{width:min(360px,calc(100vw - 32px))}}
-/* While the source picker is open, the definition body fades and blurs so the list of
-dictionaries stays the clear focus; the header (picker + close button) stays sharp. */
-.reader-dictionary-popover.is-menu-open .reader-dictionary-results{filter:blur(1.5px);opacity:.6;pointer-events:none;transition:filter .2s ease,opacity .2s ease}
 @media(prefers-reduced-motion:reduce){.reader-dictionary-menu{animation:none}.reader-dictionary-menu.is-closing{animation:none;opacity:0}.reader-dictionary-source,.reader-dictionary-popover>header .reader-dictionary-close{transition:none}.reader-dictionary-source:active,.reader-dictionary-popover>header .reader-dictionary-close:active{transform:none}}
 .reader-dictionary-translations{display:grid;gap:8px;margin:0 0 12px}
 .reader-dictionary-translations div{display:grid;gap:2px}

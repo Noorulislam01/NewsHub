@@ -7,6 +7,7 @@ import books from './api/books.mjs';
 import summarize from './api/summarize.mjs';
 import readerAssistant from './api/reader-assistant.mjs';
 import readerClean from './api/reader-clean.mjs';
+import hinkhoj from './api/hinkhoj.mjs';
 
 function localApiPlugin() {
   return {
@@ -34,6 +35,8 @@ function localApiPlugin() {
               ? readerAssistant
             : url.pathname === '/api/reader-clean'
               ? readerClean
+            : url.pathname === '/api/hinkhoj'
+              ? hinkhoj
             : null;
         if (!route) return next();
 

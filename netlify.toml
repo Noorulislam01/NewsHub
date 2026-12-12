@@ -9,3 +9,8 @@
   from = "/api/summarize"
   to = "/.netlify/functions/summarize"
   status = 200
+
+[[redirects]]
+  from = "/api/hinkhoj"
+  to = "/.netlify/functions/hinkhoj"
+  status = 200
