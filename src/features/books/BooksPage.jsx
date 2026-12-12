@@ -10,6 +10,18 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_PAGE_TEXT = 14000;
 // Below this many non-space characters a page is treated as image-only and OCR runs.
 const OCR_MIN_TEXT_CHARS = 16;
+// iOS Safari refuses to draw any 2D canvas whose bitmap area exceeds 16,777,216 px and
+// leaves it blank. Stay just under that hard limit (the rounded-up bitmap dimensions must
+// not step over it); otherwise zooming the page in produced the black band that grew up
+// from the bottom of the PDF on iOS.
+const MAX_CANVAS_PIXELS = 16_000_000;
+// iOS (WebKit) suppresses its native selection UI for ranges applied from script, so the
+// draggable selection handles never appear and the reader cannot stretch a highlight the
+// way Android's Chrome allows. Only iOS needs the focus workaround in
+// revealIosSelectionHandles, so it is detected once here. iPadOS 13+ reports a desktop
+// "MacIntel" platform, spotted by its extra touch points.
+const IS_IOS_WEBKIT = typeof navigator !== 'undefined'
+  && (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1));
 export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
 const PINNED_FOLDERS_STORAGE_KEY = 'onh_book_pinned_folders_v1';
@@ -654,6 +666,109 @@ function readableSurfaceFor(node) {
   return element?.closest?.('.reader-text, .reader-pdf-text-layer') || null;
 }
 
+// Resolves the text node and offset under a viewport point. The standard
+// caretPositionFromPoint is preferred (it returns the text node directly and respects
+// pointer-events:none layers); WebKit's caretRangeFromPoint is used only when it lands
+// on a readable surface. Either API can miss inside pdf.js' absolutely-positioned text
+// spans, so textNodeAtPoint is the final fallback.
+function caretPointFromPoint(x, y) {
+  if (typeof document.caretPositionFromPoint === 'function') {
+    const caret = document.caretPositionFromPoint(x, y);
+    if (caret?.offsetNode) return { node: caret.offsetNode, offset: caret.offset };
+  }
+  if (typeof document.caretRangeFromPoint === 'function') {
+    const range = document.caretRangeFromPoint(x, y);
+    if (range && readableSurfaceFor(range.startContainer)) return { node: range.startContainer, offset: range.startOffset };
+  }
+  return null;
+}
+
+// Nearest non-blank text node under a point, found through elementFromPoint. It honours
+// pointer-events:none, so it always reaches the selectable text layer even when the
+// highlight layer sits on top of it — the case that breaks caretRangeFromPoint on iOS
+// Safari and made text impossible to highlight there.
+function textNodeAtPoint(x, y) {
+  const element = typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null;
+  const surface = readableSurfaceFor(element);
+  if (!surface || typeof document.createTreeWalker !== 'function') return null;
+  const scope = element && element !== surface ? element : surface;
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
+    acceptNode: node => /\S/u.test(node.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+  });
+  const measure = document.createRange();
+  let best = null;
+  let bestDistance = Infinity;
+  let node;
+  while ((node = walker.nextNode())) {
+    measure.selectNodeContents(node);
+    for (const rect of measure.getClientRects()) {
+      const dx = Math.max(rect.left - x, 0, x - rect.right);
+      const dy = Math.max(rect.top - y, 0, y - rect.bottom);
+      const distance = Math.hypot(dx, dy);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = node;
+      }
+    }
+    if (bestDistance === 0) break;
+  }
+  return best;
+}
+
+// Character offset inside a text node for a viewport x, by binary search over the node's
+// own glyph rects — pdf.js text spans (and Reading-mode paragraphs) run left to right.
+function offsetAtX(node, x) {
+  const length = node.length;
+  if (!length) return 0;
+  const range = document.createRange();
+  let low = 0;
+  let high = length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    range.setStart(node, mid);
+    range.setEnd(node, mid + 1);
+    if (range.getBoundingClientRect().right <= x) low = mid + 1;
+    else high = mid;
+  }
+  return Math.min(low, length - 1);
+}
+
+// iOS Safari refuses to show its native selection handles (the draggers used to stretch a
+// highlight left or right) for a range applied from script; it only reveals them once an
+// editable element inside the text surface has focus. Focusing a throwaway input lifts
+// that suppression, then it is blurred and removed on the next tick — before iOS can
+// raise the keyboard. Android/Chrome need none of this and are left untouched.
+function revealIosSelectionHandles(surface, range) {
+  if (!IS_IOS_WEBKIT || !surface || !range) return;
+  try {
+    if (!surface.hasAttribute('tabindex')) surface.setAttribute('tabindex', '-1');
+    // The probe must keep its natural size: WebKit deliberately suppresses the selection
+    // assistant (handles + highlight) when the focused editable element is a tiny 1px
+    // transparent box, so a 1x1 probe hides the very handles it is meant to reveal. Hide
+    // it with off-flow positioning and opacity only, matching the known workaround.
+    const probe = document.createElement('input');
+    probe.type = 'text';
+    probe.tabIndex = -1;
+    probe.setAttribute('aria-hidden', 'true');
+    // It must stay a genuine editable control (no readOnly), otherwise WebKit treats the
+    // focused element as non-editable and does not lift the suppression at all. The blur
+    // below happens before the keyboard can animate in.
+    probe.style.cssText = 'position:absolute;left:0;top:0;opacity:0;pointer-events:none;border:0;padding:0;margin:0;';
+    surface.appendChild(probe);
+    probe.focus({ preventScroll: true });
+    // Focusing the probe collapses the selection into it, so re-apply the range after.
+    const selection = window.getSelection?.();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    window.setTimeout(() => {
+      probe.blur();
+      probe.remove();
+    }, 30);
+  } catch {
+    // Non-fatal: the selection stays usable, only the iOS handles may not appear.
+  }
+}
+
 // ---------- Reader highlights ----------
 // A highlight is stored in Supabase as the page text it covers plus which occurrence of
 // that text on the page was picked. Nothing is stored as pixel coordinates, so marks
@@ -1046,8 +1161,7 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory, 
         textLayerContainer.replaceChildren();
         const renderCanvas = document.createElement('canvas');
         const displayPixelRatio = Math.min(Math.max(window.devicePixelRatio || 1, 2), 4);
-        const maxCanvasPixels = 24_000_000;
-        const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height))));
+        const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height))));
         renderCanvas.width = Math.ceil(viewport.width * pixelRatio - 1e-3);
         renderCanvas.height = Math.ceil(viewport.height * pixelRatio - 1e-3);
         const renderContext = renderCanvas.getContext('2d', { alpha: false });
@@ -1175,8 +1289,7 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, decor
         container.replaceChildren();
         const renderCanvas = document.createElement('canvas');
         const displayPixelRatio = Math.min(Math.max(window.devicePixelRatio || 1, 2), 4);
-        const maxCanvasPixels = 24_000_000;
-        const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height))));
+        const pixelRatio = Math.max(1, Math.min(displayPixelRatio, Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height))));
         renderCanvas.width = Math.ceil(viewport.width * pixelRatio - 1e-3);
         renderCanvas.height = Math.ceil(viewport.height * pixelRatio - 1e-3);
         const renderContext = renderCanvas.getContext('2d', { alpha: false });
@@ -1429,6 +1542,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // a handle release cannot be detected by distance — but it always lands within a
   // few hundred ms of the selection's last change.
   const highlightSelectionStampRef = useRef(0);
+  // Copy of the armed selection, kept because iOS Safari collapses the live selection the
+  // moment the Done button is tapped — without it the picked word/range would be lost and
+  // nothing would be saved. Only non-collapsed selections overwrite it.
+  const highlightRangeRef = useRef(null);
   const [readerMode, setReaderMode] = useState('pdf');
   const [pdfScroll, setPdfScroll] = useState(false);
   const [pdfTone, setPdfTone] = useState('original');
@@ -2528,6 +2645,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     }
     selection?.removeAllRanges();
     selection?.addRange(match.range);
+    // iOS hides its handles for script-set selections; reveal them so the tap can be
+    // stretched left/right exactly like on Android.
+    revealIosSelectionHandles(readableSurfaceFor(match.range.commonAncestorContainer), match.range);
     ignoreReaderClickUntilRef.current = Date.now() + 400;
   }
 
@@ -2535,17 +2655,25 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // word or the range the reader stretched with the handles — then disarms.
   function finishHighlighting() {
     const selection = window.getSelection?.();
-    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    const surface = readableSurfaceFor(range?.commonAncestorContainer);
+    let range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+    let surface = readableSurfaceFor(range?.commonAncestorContainer);
+    // iOS Safari clears the live selection when the Done button is tapped, so fall back to
+    // the last range the reader picked or stretched inside the armed surface.
+    if (!surface && highlightRangeRef.current) {
+      range = highlightRangeRef.current;
+      surface = readableSurfaceFor(range.commonAncestorContainer);
+    }
     if (range && !range.collapsed && surface) {
       saveHighlight(range, surface, highlightColor, surfacePageNumber(surface));
     }
+    highlightRangeRef.current = null;
     setHighlightMode(false);
   }
 
   function toggleHighlightMode() {
     const next = !highlightModeRef.current;
     window.getSelection()?.removeAllRanges();
+    highlightRangeRef.current = null;
     setHighlightMode(next);
     if (next) {
       // An open dictionary card listens for pointer/scroll events and collapses
@@ -2562,6 +2690,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const selection = window.getSelection?.();
       if (selection && !selection.isCollapsed && selection.rangeCount) {
         highlightSelectionStampRef.current = Date.now();
+        const range = selection.getRangeAt(0);
+        if (readableSurfaceFor(range.commonAncestorContainer)) highlightRangeRef.current = range.cloneRange();
       }
     };
     document.addEventListener('selectionchange', onSelectionChange);
@@ -2572,6 +2702,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // zoom change — drop it whenever the reader surface is rebuilt.
   useEffect(() => {
     window.getSelection()?.removeAllRanges();
+    highlightRangeRef.current = null;
   }, [pageNumber, readerMode, pdfZoom, readerTextZoom, pdfScroll]);
 
   // Paints saved highlights for one pdf.js page. Called by the page components after
@@ -2917,29 +3048,29 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   function getWordAtPoint(x, y) {
-    let range = document.caretRangeFromPoint?.(x, y);
-    if (!range && document.caretPositionFromPoint) {
-      const caret = document.caretPositionFromPoint(x, y);
-      if (caret) {
-        range = document.createRange();
-        range.setStart(caret.offsetNode, caret.offset);
-        range.collapse(true);
-      }
+    // Resolve the character under the finger, then widen it to the whole word. The caret
+    // APIs are tried first, but on iOS Safari they can resolve to the (pointer-events:none)
+    // highlight layer — which holds no text — so elementFromPoint is used as a fallback.
+    const caret = caretPointFromPoint(x, y);
+    let node = caret?.node || null;
+    let offset = caret?.offset || 0;
+    if (!readableSurfaceFor(node)) {
+      node = textNodeAtPoint(x, y);
+      offset = node ? offsetAtX(node, x) : 0;
     }
-    // Resolve the page's own text layer: vertical-scroll PDF mode has one per page, so a
-    // first-match query would reject every press on a page other than the first.
-    if (!range || !readableSurfaceFor(range.startContainer)) return null;
-    let node = range.startContainer;
-    let offset = range.startOffset;
     // PDF.js paints its text layer as absolutely-positioned spans, so a press can resolve
     // to the span/layer element, or to the whitespace between two spans, rather than to
     // the letter under the finger. Resolve both to a real character so PDF mode finds the
     // word just like Reading Mode does.
-    if (node.nodeType === Node.ELEMENT_NODE) {
+    let guard = 0;
+    while (node && node.nodeType === Node.ELEMENT_NODE && guard < 12) {
       node = node.childNodes[Math.min(offset, node.childNodes.length - 1)] || null;
       offset = 0;
+      guard += 1;
     }
-    if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+    // Resolve the page's own text layer: vertical-scroll PDF mode has one per page, so a
+    // first-match query would reject every press on a page other than the first.
+    if (!node || node.nodeType !== Node.TEXT_NODE || !readableSurfaceFor(node)) return null;
     const text = node.textContent || '';
     const isWordChar = character => /[\p{L}\p{M}\p{N}'’\-]/u.test(character || '');
     if (!isWordChar(text[offset]) && !isWordChar(text[offset - 1])) {
