@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import ArticleSummary from './ArticleSummary.jsx';
 import { ArticleMenu, SaveArticleButton } from './NewsCard.jsx';
 import RefreshButton from '../../../components/RefreshButton.jsx';
+import { MultiSelect } from '../../preferences/FilterPanel.jsx';
 import { createSharedArticleUrl } from '../../../shared/sharedArticle.js';
 import { articleKey } from '../../../shared/storage.js';
 import { apiUrl } from '../../../shared/apiBase.js';
@@ -21,6 +22,22 @@ const DEFAULT_PAGE_SIZE = 20;
 const PAGE_BUTTON_COUNT = 5;
 const RESEARCH_CACHE_KEY = 'onh_research_results_v1';
 const RESEARCH_VIEW_KEY = 'onh_research_view_v1';
+// Mirrors the toggleable upstream repositories in api/research.mjs.
+const RESEARCH_SOURCES = [
+  { id: 'openalex', name: 'OpenAlex' },
+  { id: 'arxiv', name: 'arXiv' },
+  { id: 'europepmc', name: 'Europe PMC' },
+  { id: 'biorxiv', name: 'bioRxiv' },
+  { id: 'medrxiv', name: 'medRxiv' }
+];
+const ALL_RESEARCH_SOURCE_IDS = RESEARCH_SOURCES.map(source => source.id);
+const RESEARCH_DATE_RANGES = [
+  { id: 'latest', label: 'Latest' },
+  { id: '24', label: '1 Day' },
+  { id: '168', label: '7 Days' },
+  { id: '720', label: '1 Month' }
+];
+const RESEARCH_SUBJECT_ITEMS = SUBJECTS.map(item => ({ id: item.id, name: item.label }));
 
 function readResearchCache() {
   try {
@@ -47,30 +64,40 @@ function writeResearchCache(requestKey, result) {
 function readResearchView() {
   try {
     const value = JSON.parse(window.localStorage.getItem(RESEARCH_VIEW_KEY) || '{}');
+    const sources = Array.isArray(value?.sources)
+      ? value.sources.filter(id => RESEARCH_SOURCES.some(source => source.id === id))
+      : [];
     return {
       subject: SUBJECTS.some(item => item.id === value?.subject) ? value.subject : 'all',
-      query: typeof value?.query === 'string' ? value.query.slice(0, 180) : ''
+      query: typeof value?.query === 'string' ? value.query.slice(0, 180) : '',
+      sources: sources.length ? sources : ALL_RESEARCH_SOURCE_IDS.slice(),
+      range: RESEARCH_DATE_RANGES.some(item => item.id === value?.range) ? value.range : 'latest'
     };
   } catch {
-    return { subject: 'all', query: '' };
+    return { subject: 'all', query: '', sources: ALL_RESEARCH_SOURCE_IDS.slice(), range: 'latest' };
   }
 }
 
-function writeResearchView(subject, query) {
+function writeResearchView(subject, query, sources, range) {
   try {
-    window.localStorage.setItem(RESEARCH_VIEW_KEY, JSON.stringify({ subject, query }));
+    window.localStorage.setItem(RESEARCH_VIEW_KEY, JSON.stringify({ subject, query, sources, range }));
   } catch {
     // Keep the research view usable when browser storage is unavailable.
   }
 }
 
-function researchRequestKey(category, query) {
-  return `${category}\u0000${query}`;
+function researchRequestKey(category, query, sourcesKey = '', range = '') {
+  return `${category}\u0000${query}\u0000${sourcesKey}\u0000${range}`;
 }
 
-async function fetchResearchPapers(category, query, signal, forceRefresh = false) {
+async function fetchResearchPapers(category, query, signal, forceRefresh = false, filters = {}) {
   const params = new URLSearchParams({ category, limit: '30' });
   if (query) params.set('q', query);
+  // Only a real subset is sent; "all sources" stays the API default.
+  if (Array.isArray(filters.sources) && filters.sources.length && filters.sources.length < RESEARCH_SOURCES.length) {
+    params.set('sources', filters.sources.join(','));
+  }
+  if (filters.range && filters.range !== 'latest') params.set('range', filters.range);
   if (forceRefresh) params.set('refresh', '1');
   const response = await fetch(apiUrl(`/api/research?${params}`), { signal });
   let payload = {};
@@ -258,6 +285,12 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   const [subject, setSubject] = useState(initialView.current.subject);
   const [draftQuery, setDraftQuery] = useState(initialView.current.query);
   const [query, setQuery] = useState(initialView.current.query);
+  const [enabledSources, setEnabledSources] = useState(() => initialView.current.sources);
+  const [dateRange, setDateRange] = useState(() => initialView.current.range);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [draftSources, setDraftSources] = useState(enabledSources);
+  const [draftSubject, setDraftSubject] = useState(() => [subject]);
+  const [draftRange, setDraftRange] = useState(dateRange);
   const [papersBySubject, setPapersBySubject] = useState(() => Object.fromEntries(Object.entries(cachedEntries).map(([key, value]) => [key, value?.papers || []])));
   const [unavailableBySubject, setUnavailableBySubject] = useState(() => Object.fromEntries(Object.entries(cachedEntries).map(([key, value]) => [key, value?.unavailable || []])));
   const [errorsBySubject, setErrorsBySubject] = useState({});
@@ -273,7 +306,9 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   const inFlightKeys = useRef(new Set());
   const requestControllers = useRef(new Map());
   const refreshGeneration = useRef(0);
-  const currentRequestKey = researchRequestKey(subject, query);
+  const sourceKey = enabledSources.slice().sort().join(',');
+  const researchFilters = { sources: enabledSources, range: dateRange };
+  const currentRequestKey = researchRequestKey(subject, query, sourceKey, dateRange);
   const currentRequestKeyRef = useRef(currentRequestKey);
   currentRequestKeyRef.current = currentRequestKey;
   const loading = subjectLoading || refreshingAll;
@@ -287,14 +322,14 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   }, [searchOpen]);
 
   useEffect(() => {
-    if (!libraryMode) writeResearchView(subject, query);
-  }, [subject, query, libraryMode]);
+    if (!libraryMode) writeResearchView(subject, query, enabledSources, dateRange);
+  }, [subject, query, enabledSources, dateRange, libraryMode]);
 
   useEffect(() => {
     if (!enabled || libraryMode || initialRefreshPending.current) {
       return undefined;
     }
-    const requestKey = researchRequestKey(subject, query);
+    const requestKey = researchRequestKey(subject, query, sourceKey, dateRange);
     if (fetchedKeys.current.has(requestKey)) {
       setSubjectLoading(false);
       return undefined;
@@ -317,7 +352,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
     setErrorsBySubject(current => ({ ...current, [requestKey]: '' }));
     setPage(1);
 
-    fetchResearchPapers(subject, query, controller.signal)
+    fetchResearchPapers(subject, query, controller.signal, false, researchFilters)
       .then(payload => {
         const result = { papers: payload.papers || [], unavailable: payload.unavailable || [] };
         setPapersBySubject(current => ({ ...current, [requestKey]: result.papers }));
@@ -337,13 +372,13 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
           if (currentRequestKey === requestKey) setSubjectLoading(false);
         }
       });
-  }, [subject, query, enabled, libraryMode]);
+  }, [subject, query, sourceKey, dateRange, enabled, libraryMode]);
 
   async function refreshAllResearch() {
     if (libraryMode) return;
     const generation = ++refreshGeneration.current;
     const refreshQuery = query;
-    const requestKeys = SUBJECTS.map(item => researchRequestKey(item.id, refreshQuery));
+    const requestKeys = SUBJECTS.map(item => researchRequestKey(item.id, refreshQuery, sourceKey, dateRange));
     requestControllers.current.forEach(controller => controller.abort());
     requestControllers.current.clear();
     inFlightKeys.current.clear();
@@ -358,12 +393,12 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
     });
 
     const results = await Promise.allSettled(SUBJECTS.map(async item => {
-      const requestKey = researchRequestKey(item.id, refreshQuery);
+      const requestKey = researchRequestKey(item.id, refreshQuery, sourceKey, dateRange);
       const controller = new AbortController();
       requestControllers.current.set(requestKey, controller);
       inFlightKeys.current.add(requestKey);
       try {
-        const payload = await fetchResearchPapers(item.id, refreshQuery, controller.signal, true);
+        const payload = await fetchResearchPapers(item.id, refreshQuery, controller.signal, true, researchFilters);
         if (generation === refreshGeneration.current) {
           const result = { papers: payload.papers || [], unavailable: payload.unavailable || [] };
           setPapersBySubject(current => ({ ...current, [requestKey]: result.papers }));
@@ -393,7 +428,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
     if (generation === refreshGeneration.current) {
       const successCount = results.filter(result => result.status === 'fulfilled' && result.value.ok).length;
       if (!successCount) {
-        const requestKey = researchRequestKey(subject, refreshQuery);
+        const requestKey = researchRequestKey(subject, refreshQuery, sourceKey, dateRange);
         setErrorsBySubject(current => ({
           ...current,
           [requestKey]: 'Research sources are temporarily unavailable. Please try again.'
@@ -431,6 +466,30 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
     document.getElementById(titleId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  function openResearchFilters() {
+    setDraftSources(enabledSources);
+    setDraftSubject([subject]);
+    setDraftRange(dateRange);
+    setFiltersOpen(true);
+  }
+
+  function applyResearchFilters() {
+    if (!draftSources.length) return;
+    setEnabledSources(draftSources);
+    setSubject(draftSubject[0] || 'all');
+    setDateRange(draftRange);
+    setFiltersOpen(false);
+  }
+
+  useEffect(() => {
+    if (!filtersOpen) return undefined;
+    const closeOnEscape = event => {
+      if (event.key === 'Escape') setFiltersOpen(false);
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [filtersOpen]);
+
   return (
     <section className="research-page ui" hidden={hidden} aria-labelledby={titleId}>
       {!libraryMode && <header className="research-page-header">
@@ -464,6 +523,16 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
           aria-pressed={subject === item.id}
           onClick={() => setSubject(item.id)}
         >{item.label}</button>)}
+        <button
+          className={`research-subject research-filter-pill${filtersOpen ? ' is-active' : ''}`}
+          type="button"
+          aria-label={filtersOpen ? 'Close research filters' : 'Open research filters'}
+          title="Filters"
+          aria-expanded={filtersOpen}
+          onClick={() => filtersOpen ? setFiltersOpen(false) : openResearchFilters()}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16M7 12h10m-7 6h4" /></svg>
+        </button>
       </nav>}
 
       {!libraryMode && refreshingAll && refreshProgress && <p className="note info research-refresh-progress" role="status" aria-live="polite">Updating research… {refreshProgress.completed}/{refreshProgress.total} categories checked</p>}
@@ -520,6 +589,46 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
       </nav>}
       {!libraryMode && loading && papers.length > 0 && <p className="research-source-note" role="status">Updating papers…</p>}
       {!libraryMode && <p className="research-disclaimer">Research records link to their original repositories or publishers. Preprints are not necessarily peer reviewed.</p>}
+      {filtersOpen && createPortal(
+        <div className="filter-dialog-layer">
+          <button className="filter-dialog-backdrop" type="button" aria-label="Cancel and close filters" onClick={() => setFiltersOpen(false)} />
+          <section className="filter-dialog ui" role="dialog" aria-modal="true" aria-labelledby="researchFilterTitle">
+            <header className="filter-dialog-header">
+              <div><h2 id="researchFilterTitle">Research filters</h2><p>Choose the repositories to include and the date range.</p></div>
+              <button className="filter-dialog-close" type="button" aria-label="Close filters" onClick={() => setFiltersOpen(false)}>×</button>
+            </header>
+            <div className="filter-dialog-fields">
+              <MultiSelect
+                id="ddResearchSources"
+                label="Select Sources"
+                items={RESEARCH_SOURCES}
+                selected={draftSources}
+                allText="Select All"
+                allSelection={ALL_RESEARCH_SOURCE_IDS}
+                onChange={setDraftSources}
+              />
+              <MultiSelect
+                id="ddResearchSubjects"
+                label="Select Categories"
+                items={RESEARCH_SUBJECT_ITEMS}
+                selected={draftSubject}
+                allText="All research"
+                allSelection={['all']}
+                onChange={ids => setDraftSubject(ids.slice(0, 1))}
+                multiple={false}
+              />
+              <select value={draftRange} aria-label="Date range" onChange={event => setDraftRange(event.target.value)}>
+                {RESEARCH_DATE_RANGES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </select>
+            </div>
+            <div className="filter-dialog-actions">
+              <button className="btn filter-clear" type="button" onClick={() => { setDraftSources(ALL_RESEARCH_SOURCE_IDS.slice()); setDraftSubject(['all']); setDraftRange('latest'); }}>Clear filters</button>
+              <button className="btn primary" type="button" disabled={!draftSources.length} onClick={applyResearchFilters}>Show papers</button>
+            </div>
+          </section>
+        </div>,
+        document.body
+      )}
     </section>
   );
 }

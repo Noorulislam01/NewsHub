@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-function MultiSelect({ id, label, items, selected, allText, allSelection, onChange }) {
+export function MultiSelect({ id, label, items, selected, allText, allSelection, onChange, multiple = true }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState(selected);
@@ -41,6 +41,10 @@ function MultiSelect({ id, label, items, selected, allText, allSelection, onChan
   }
 
   function toggle(idToToggle) {
+    if (!multiple) {
+      setDraft([idToToggle]);
+      return;
+    }
     const next = new Set(draft);
     if (next.has(idToToggle)) next.delete(idToToggle);
     else next.add(idToToggle);
@@ -51,7 +55,9 @@ function MultiSelect({ id, label, items, selected, allText, allSelection, onChan
     <>
       <div className={`dd${open ? ' open' : ''}`} id={id} ref={root}>
         <button className="ddbtn" type="button" aria-expanded={open} onClick={() => open ? closePanel() : openPanel()}>
-          {label}: {selected.length ? `${selected.length} selected` : 'none'}
+          {label}: {multiple
+            ? (selected.length ? `${selected.length} selected` : 'none')
+            : (items.find(item => item.id === selected[0])?.name || 'none')}
         </button>
       </div>
       {open && createPortal(

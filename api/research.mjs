@@ -1,6 +1,8 @@
 import { withCors } from '../cors.mjs';
 
 const SOURCE_TIMEOUT_MS = 12_000;
+const RESEARCH_SOURCE_IDS = ['openalex', 'arxiv', 'europepmc', 'biorxiv', 'medrxiv'];
+const RESEARCH_RANGE_HOURS = { '24': 24, '168': 168, '720': 720 };
 
 function getResearchDateWindow() {
   const today = new Date();
@@ -249,16 +251,26 @@ const handler = {
     const limit = Math.max(5, Math.min(30, Number(params.get('limit')) || 20));
     if (!['all', 'health', 'physics', 'biology', 'psychology', 'philosophy', 'behavior'].includes(category)) return json({ error: 'Unknown research subject' }, 400);
 
+    // Optional source subset (comma-separated ids) and date range, mirroring the
+    // news section's filter panel. An absent/empty sources param means all sources.
+    const sourcesParam = (params.get('sources') || '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
+    if (sourcesParam.some(id => !RESEARCH_SOURCE_IDS.includes(id))) return json({ error: 'Unknown research source' }, 400);
+    const selectedSources = new Set(sourcesParam);
+    const wantSource = id => !selectedSources.size || selectedSources.has(id);
+    const rangeHours = RESEARCH_RANGE_HOURS[params.get('range')] || 0;
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), SOURCE_TIMEOUT_MS);
     try {
-      const jobs = [
-        ['OpenAlex', () => fromOpenAlex(category, query, limit, controller.signal)],
-        ...(['all', 'physics', 'biology'].includes(category) ? [['arXiv', () => fromArxiv(category, query, limit, controller.signal)]] : []),
-        ...(category === 'physics' ? [] : [['Europe PMC', () => fromEuropePmc(category, query, limit, controller.signal)]])
-      ];
-      if (category === 'health' || category === 'all') jobs.push(['medRxiv', () => fromBiorxiv('medrxiv', query, limit, controller.signal)]);
-      if (category === 'biology' || category === 'all') jobs.push(['bioRxiv', () => fromBiorxiv('biorxiv', query, limit, controller.signal)]);
+      const jobs = [];
+      if (wantSource('openalex')) jobs.push(['OpenAlex', () => fromOpenAlex(category, query, limit, controller.signal)]);
+      if (['all', 'physics', 'biology'].includes(category) && wantSource('arxiv')) jobs.push(['arXiv', () => fromArxiv(category, query, limit, controller.signal)]);
+      if (category !== 'physics' && wantSource('europepmc')) jobs.push(['Europe PMC', () => fromEuropePmc(category, query, limit, controller.signal)]);
+      if ((category === 'health' || category === 'all') && wantSource('medrxiv')) jobs.push(['medRxiv', () => fromBiorxiv('medrxiv', query, limit, controller.signal)]);
+      if ((category === 'biology' || category === 'all') && wantSource('biorxiv')) jobs.push(['bioRxiv', () => fromBiorxiv('biorxiv', query, limit, controller.signal)]);
+      // A valid source can still have no coverage for a subject (e.g. arXiv on
+      // Health), so an empty job list is a valid empty result, not an outage.
+      if (!jobs.length) return json({ papers: [], unavailable: [] });
 
       const settled = await Promise.allSettled(jobs.map(([, fetchItems]) => fetchItems()));
       const papers = [];
@@ -273,7 +285,17 @@ const handler = {
       if (!papers.length && unavailable.length === jobs.length) {
         return json({ error: 'Research sources are temporarily unavailable. Please try again.', unavailable }, 502, forceRefresh);
       }
-      return json({ papers: dedupe(papers).slice(0, limit * 2), unavailable }, 200, forceRefresh);
+      let result = dedupe(papers);
+      if (rangeHours) {
+        const cutoff = Date.now() - rangeHours * 3_600_000;
+        // Records without a parseable date are kept — dropping them would hide
+        // papers whose repositories simply do not expose one.
+        result = result.filter(paper => {
+          const time = Date.parse(paper.date);
+          return Number.isNaN(time) || time >= cutoff;
+        });
+      }
+      return json({ papers: result.slice(0, limit * 2), unavailable }, 200, forceRefresh);
     } finally {
       clearTimeout(timeout);
     }
