@@ -64,10 +64,13 @@ const MAX_CANVAS_PIXELS = 16_000_000;
 // about how far the page may be stretched. The bitmap itself is capped by MAX_CANVAS_PIXELS,
 // so the extra magnification costs sharpness rather than memory.
 const PDF_MIN_ZOOM = 0.6;
-// The mobile reader stops zooming out at Fit: a page smaller than the width of a phone screen
-// only trades readable text for empty margins. A wide screen keeps the smaller floor, where
-// seeing a whole page below fit width is a real thing to want.
+// A page narrower than a phone screen only trades readable text for empty margins, so the mobile
+// reader stops zooming out at Fit. Vertical scroll is the one exception: there, pulling back a
+// single step below Fit (0.8 is 1/1.25, exactly what the − button steps to) keeps a little more of
+// the column in view. Page flip keeps Fit as its floor, as it always had. A wide screen keeps the
+// smaller floor in both modes, where seeing a whole page below fit width is a real thing to want.
 const PDF_MOBILE_MIN_ZOOM = 1;
+const PDF_MOBILE_SCROLL_MIN_ZOOM = 0.8;
 const PDF_MAX_ZOOM = 5;
 // iOS (WebKit) suppresses its native selection UI for ranges applied from script, so the
 // draggable selection handles never appear and the reader cannot stretch a highlight the
@@ -1822,13 +1825,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const activeZoom = readerMode === 'pdf' ? pdfZoom : readerTextZoom;
   const setActiveZoom = readerMode === 'pdf' ? setPdfZoom : setReaderTextZoom;
   // Whether the reader is in its mobile layout is a window-width question, not a platform one, so
-  // a narrow browser window gets the same treatment as the app on a phone. The floor is mirrored
-  // into a ref so the save/restore paths can read the current one without depending on it.
-  const pdfMinZoom = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 760px)')?.matches ? PDF_MOBILE_MIN_ZOOM : PDF_MIN_ZOOM;
+  // a narrow browser window gets the same treatment as the app on a phone. Vertical scroll is the
+  // only mobile mode allowed below Fit, so the floor follows the page-navigation choice as well as
+  // the width. The floor is mirrored into a ref so the save/restore paths can read the current one
+  // without depending on it.
+  const isMobileReader = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 760px)')?.matches;
+  const pdfMinZoom = isMobileReader ? (pdfScroll ? PDF_MOBILE_SCROLL_MIN_ZOOM : PDF_MOBILE_MIN_ZOOM) : PDF_MIN_ZOOM;
   const pdfMinZoomRef = useRef(pdfMinZoom);
   pdfMinZoomRef.current = pdfMinZoom;
-  // A zoom chosen on a wide screen can sit below the floor the mobile reader allows, so the floor
-  // is applied to it whenever it rises — including a window narrowed while the reader is open.
+  // A zoom chosen under one floor can sit below the floor that applies now — one picked on a wide
+  // screen, or one left behind by switching from Vertical scroll back to Page flip — so the floor is
+  // applied to it whenever it rises, including a window narrowed while the reader is open.
   useLayoutEffect(() => {
     setPdfZoom(value => (value < pdfMinZoom ? pdfMinZoom : value));
   }, [pdfMinZoom]);
