@@ -59,6 +59,12 @@ const OCR_MIN_TEXT_CHARS = 16;
 // not step over it); otherwise zooming the page in produced the black band that grew up
 // from the bottom of the PDF on iOS.
 const MAX_CANVAS_PIXELS = 16_000_000;
+// The PDF page can be magnified well past fit-to-width so small print stays readable. These
+// bounds are shared by the pinch gesture and the zoom-in button so the two can never disagree
+// about how far the page may be stretched. The bitmap itself is capped by MAX_CANVAS_PIXELS,
+// so the extra magnification costs sharpness rather than memory.
+const PDF_MIN_ZOOM = 0.6;
+const PDF_MAX_ZOOM = 5;
 // iOS (WebKit) suppresses its native selection UI for ranges applied from script, so the
 // draggable selection handles never appear and the reader cannot stretch a highlight the
 // way Android's Chrome allows. Only iOS needs the focus workaround in
@@ -3750,7 +3756,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const [first, second] = event.touches;
       const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
       if (pinch.startDistance > 1 && distance > 1) {
-        const zoom = Math.max(0.6, Math.min(2.4, pinch.startZoom * (distance / pinch.startDistance)));
+        const zoom = Math.max(PDF_MIN_ZOOM, Math.min(PDF_MAX_ZOOM, pinch.startZoom * (distance / pinch.startDistance)));
         pinch.zoom = zoom;
         setReaderPinchScale(zoom / pinch.startZoom);
       }
@@ -3977,9 +3983,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               </div>
               <div className="reader-pdf-zoom" aria-label="Zoom controls">
                 <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
-                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={activeZoom <= 0.6} onClick={() => setActiveZoom(value => Math.max(0.6, Math.round((value - 0.1) * 10) / 10))}>−</button>
+                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={activeZoom <= (readerMode === 'pdf' ? PDF_MIN_ZOOM : 0.6)} onClick={() => setActiveZoom(value => readerMode === 'pdf' ? Math.round(Math.max(PDF_MIN_ZOOM, value / 1.25) * 100) / 100 : Math.round(Math.max(0.6, value - 0.1) * 10) / 10)}>−</button>
                 <button className="btn" type="button" title="Fit page to width" onClick={() => setActiveZoom(1)}>Fit</button>
-                <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={activeZoom >= 2.4} onClick={() => setActiveZoom(value => Math.min(2.4, Math.round((value + (readerMode === 'pdf' ? 0.2 : 0.1)) * 10) / 10))}>+</button>
+                <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={activeZoom >= (readerMode === 'pdf' ? PDF_MAX_ZOOM : 2.4)} onClick={() => setActiveZoom(value => readerMode === 'pdf' ? Math.round(Math.min(PDF_MAX_ZOOM, value * 1.25) * 100) / 100 : Math.round(Math.min(2.4, value + 0.1) * 10) / 10)}>+</button>
               </div>
             </section>}
           </div>
