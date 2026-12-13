@@ -18,7 +18,8 @@ import { useNewsFeed } from './features/news/useNewsFeed.js';
 import AuthDialog from './features/auth/components/AuthDialog.jsx';
 import { useAuth } from './features/auth/AuthProvider.jsx';
 import { readSharedArticle } from './shared/sharedArticle.js';
-import { subscribeToIncomingPdf } from './shared/incomingPdf.js';
+import { isNativeApp, subscribeToIncomingPdf } from './shared/incomingPdf.js';
+import { App as CapacitorApp } from '@capacitor/app';
 
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
 const ACTIVE_TAB_STORAGE_KEY = 'onh_active_tab';
@@ -207,6 +208,29 @@ export default function App() {
     setIncomingPdf({ id: `${Date.now()}-${pdf.name}`, ...pdf });
     setActiveTab('books');
   }), []);
+
+  // Android's hardware/gesture back button is never delivered to the WebView, so route it
+  // to the app's own history navigation. Opening a book or a book folder pushes a history
+  // entry that closes on popstate, so going back closes those views. When the current entry
+  // is not one of them there is nothing to return to, so the app exits instead.
+  useEffect(() => {
+    if (!isNativeApp()) return undefined;
+    let cancelled = false;
+    let listener;
+    CapacitorApp.addListener('backButton', () => {
+      const state = window.history.state;
+      const hasAppView = Boolean(state && (state.onhBookReader || state.onhBookFolder));
+      if (hasAppView) window.history.back();
+      else CapacitorApp.exitApp();
+    }).then(handle => {
+      if (cancelled) handle.remove();
+      else listener = handle;
+    });
+    return () => {
+      cancelled = true;
+      listener?.remove?.();
+    };
+  }, []);
 
   useEffect(() => {
     document.body.classList.toggle('filters-open', filtersOpen);

@@ -7,6 +7,49 @@ import { apiUrl } from '../../shared/apiBase.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+// pdf.js starts a private worker thread for each document and shuts it down together with
+// that document, so every book opened had to load and compile the whole worker script
+// before a single page could be parsed — the pause between tapping a book and its page
+// appearing. A spare thread is kept running here instead and handed to each document, and
+// a replacement is booted as soon as the previous one is retired, so that startup cost
+// lands while the shelf is idle rather than while the reader waits on it.
+let spareReaderPdfWorker = null;
+
+function createReaderPdfWorker() {
+  if (typeof Worker === 'undefined') return null;
+  try {
+    const port = new Worker(pdfWorkerUrl, { type: 'module' });
+    return { port, worker: pdfjs.PDFWorker.create({ port }) };
+  } catch {
+    // Let pdf.js start its own worker from GlobalWorkerOptions.workerSrc instead.
+    return null;
+  }
+}
+
+function warmReaderPdfWorker() {
+  spareReaderPdfWorker ||= createReaderPdfWorker();
+  return spareReaderPdfWorker;
+}
+
+function takeReaderPdfWorker() {
+  const slot = spareReaderPdfWorker || createReaderPdfWorker();
+  spareReaderPdfWorker = null;
+  return slot;
+}
+
+// A destroyed document leaves its port unanswerable, and pdf.js never ends a worker it was
+// handed, so the thread is closed here. Unless the reader is going away for good, a fresh
+// spare is started immediately for the next book.
+function retireReaderPdfWorker(slot, rearm = true) {
+  try { slot?.port?.terminate?.(); } catch { /* the thread has already gone */ }
+  if (rearm) {
+    warmReaderPdfWorker();
+  } else {
+    try { spareReaderPdfWorker?.port?.terminate?.(); } catch { /* the thread has already gone */ }
+    spareReaderPdfWorker = null;
+  }
+}
+
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_PAGE_TEXT = 14000;
 // Below this many non-space characters a page is treated as image-only and OCR runs.
@@ -1235,43 +1278,47 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory, 
         canvasRef.current.style.width = `${cssWidth}px`;
         canvasRef.current.style.height = `${cssHeight}px`;
         renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
+        // The canvas is the part the reader actually sees, so the page is handed back —
+        // and the "Opening your book…" overlay dropped — as soon as it has been painted.
+        // The text layer is invisible and only feeds selection and highlights, so it is
+        // built afterwards instead of holding the first frame back.
+        await renderTask.promise;
+        if (cancelled || !canvasRef.current || !pageFrameRef.current) return;
+        const visibleCanvas = canvasRef.current;
+        // Only resize the visible canvas when its resolution changes; resizing clears
+        // the bitmap, so a redundant resize would flicker during zoom.
+        if (visibleCanvas.width !== renderCanvas.width || visibleCanvas.height !== renderCanvas.height) {
+          visibleCanvas.width = renderCanvas.width;
+          visibleCanvas.height = renderCanvas.height;
+        }
+        // The visible context keeps an alpha channel (its white CSS background shows
+        // through), so a cleared frame reads as white paper instead of opaque black.
+        visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
+        // Keep the page horizontally centred so zooming (or returning from Reading
+        // mode) never drifts it to one side.
+        const stage = stageRef.current;
+        if (stage) {
+          const max = stage.scrollWidth - stage.clientWidth;
+          if (max <= 0) {
+            stage.scrollLeft = 0;
+          } else {
+            const previous = stageScrollWidthRef.current;
+            const fraction = previous > 0 ? (stage.scrollLeft + stage.clientWidth / 2) / previous : (scrollMemory?.current?.center ?? 0.5);
+            stage.scrollLeft = Math.max(0, Math.min(max, fraction * stage.scrollWidth - stage.clientWidth / 2));
+          }
+          stageScrollWidthRef.current = stage.scrollWidth;
+        }
+        onRendered?.();
         const textContent = await page.getTextContent();
         if (cancelled) return;
         textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container: textLayerContainer, viewport });
-        const textReady = textLayer.render();
-        // Highlights only need the text layer, which usually lands well before the
-        // canvas — paint them immediately instead of waiting for the full render.
-        textReady.then(() => { if (!cancelled) decorateLayer?.(textLayerContainer, pageNumber); });
-        await Promise.all([renderTask.promise, textReady]);
-        if (!cancelled && canvasRef.current && pageFrameRef.current) {
-          const visibleCanvas = canvasRef.current;
-          // Only resize the visible canvas when its resolution changes; resizing clears
-          // the bitmap, so a redundant resize would flicker during zoom.
-          if (visibleCanvas.width !== renderCanvas.width || visibleCanvas.height !== renderCanvas.height) {
-            visibleCanvas.width = renderCanvas.width;
-            visibleCanvas.height = renderCanvas.height;
-          }
-          // The visible context keeps an alpha channel (its white CSS background shows
-          // through), so a cleared frame reads as white paper instead of opaque black.
-          visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
-          renderedKeyRef.current = `${pageNumber}|${zoom}|${stageWidth}`;
-          setLayerTick(tick => tick + 1);
-          // Keep the page horizontally centred so zooming (or returning from Reading
-          // mode) never drifts it to one side.
-          const stage = stageRef.current;
-          if (stage) {
-            const max = stage.scrollWidth - stage.clientWidth;
-            if (max <= 0) {
-              stage.scrollLeft = 0;
-            } else {
-              const previous = stageScrollWidthRef.current;
-              const fraction = previous > 0 ? (stage.scrollLeft + stage.clientWidth / 2) / previous : (scrollMemory?.current?.center ?? 0.5);
-              stage.scrollLeft = Math.max(0, Math.min(max, fraction * stage.scrollWidth - stage.clientWidth / 2));
-            }
-            stageScrollWidthRef.current = stage.scrollWidth;
-          }
-          onRendered?.();
-        }
+        await textLayer.render();
+        if (cancelled) return;
+        // Leaving renderedKeyRef untouched until now keeps the highlight layer painting
+        // its cached boxes while the text is still missing, so highlights never blink out.
+        renderedKeyRef.current = `${pageNumber}|${zoom}|${stageWidth}`;
+        setLayerTick(tick => tick + 1);
+        decorateLayer?.(textLayerContainer, pageNumber);
       } catch (error) {
         if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
           console.error('Could not render PDF page:', error?.name || 'Unknown error');
@@ -1355,14 +1402,9 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, decor
         renderContext.fillStyle = '#ffffff';
         renderContext.fillRect(0, 0, renderCanvas.width, renderCanvas.height);
         renderTask = page.render({ canvasContext: renderContext, viewport, transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0] });
-        const textContent = await page.getTextContent();
-        if (cancelled) return;
-        textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container, viewport });
-        const textReady = textLayer.render();
-        // Same early paint as the single-page view: highlights need only the text
-        // layer, which lands before the canvas finishes rasterizing.
-        textReady.then(() => { if (!cancelled) decorateLayer?.(container, pageNumber); });
-        await Promise.all([renderTask.promise, textReady]);
+        // Same order as the single-page view: the canvas is what the reader sees, so it is
+        // painted and reported first and the invisible text layer is built after it.
+        await renderTask.promise;
         if (cancelled || !canvasRef.current) return;
         const visibleCanvas = canvasRef.current;
         // Only resize the visible canvas when its resolution changes; resizing clears
@@ -1378,9 +1420,15 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, decor
         // The visible context keeps an alpha channel (its white CSS background shows
         // through), so a cleared frame reads as white paper instead of opaque black.
         visibleCanvas.getContext('2d')?.drawImage(renderCanvas, 0, 0);
+        onRendered?.();
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+        textLayer = new pdfjs.TextLayer({ textContentSource: textContent, container, viewport });
+        await textLayer.render();
+        if (cancelled) return;
         renderedKeyRef.current = `${pageNumber}|${width}`;
         setLayerTick(tick => tick + 1);
-        onRendered?.();
+        decorateLayer?.(container, pageNumber);
       } catch (error) {
         if (!cancelled && error?.name !== 'RenderingCancelledException' && error?.name !== 'AbortException') {
           console.error('Could not render PDF page:', error?.name || 'Unknown error');
@@ -1485,11 +1533,61 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, 
   return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} decorateLayer={decorateLayer} decorateData={decorateData} />)}</div>;
 }
 
+// A cover is rendered from the PDF's first page, so producing one costs a download and
+// parse of that page. The result is held in memory for the session and persisted, so
+// reopening the shelf shows covers immediately instead of re-fetching every PDF again.
 const BOOK_COVER_CACHE = new Map();
+const BOOK_COVER_STORAGE_KEY = 'onh_book_covers_v1';
+// Covers are base64 JPEGs. Keep the persisted set small enough to stay inside the
+// localStorage quota; the oldest covers are dropped and rendered again when needed.
+const BOOK_COVER_STORE_LIMIT = 40;
+
+function readStoredBookCovers() {
+  if (typeof window === 'undefined') return {};
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(BOOK_COVER_STORAGE_KEY) || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const storedBookCovers = readStoredBookCovers();
+
+function persistBookCover(bookId, dataUrl) {
+  storedBookCovers[bookId] = dataUrl;
+  const ids = Object.keys(storedBookCovers);
+  for (let index = 0; index < ids.length - BOOK_COVER_STORE_LIMIT; index += 1) delete storedBookCovers[ids[index]];
+  try {
+    window.localStorage.setItem(BOOK_COVER_STORAGE_KEY, JSON.stringify(storedBookCovers));
+  } catch {
+    // Storage is full: the cover still shows from memory for this session.
+  }
+}
+
+// Rendering a cover opens the PDF, and starting every visible cover at once saturates the
+// connection so they all finish slowly. Only a couple are produced at a time.
+const COVER_MAX_CONCURRENCY = 2;
+let activeCoverRenders = 0;
+const queuedCoverRenders = [];
+
+function renderCoverWithSlot(task) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      activeCoverRenders += 1;
+      task().then(resolve, reject).finally(() => {
+        activeCoverRenders -= 1;
+        queuedCoverRenders.shift()?.();
+      });
+    };
+    if (activeCoverRenders < COVER_MAX_CONCURRENCY) start();
+    else queuedCoverRenders.push(start);
+  });
+}
 
 function BookCoverThumbnail({ book, resolveUrl }) {
-  const [cover, setCover] = useState(() => BOOK_COVER_CACHE.get(book.id) || '');
-  const [shouldLoad, setShouldLoad] = useState(() => BOOK_COVER_CACHE.has(book.id));
+  const [cover, setCover] = useState(() => BOOK_COVER_CACHE.get(book.id) || storedBookCovers[book.id] || '');
+  const [shouldLoad, setShouldLoad] = useState(() => BOOK_COVER_CACHE.has(book.id) || Boolean(storedBookCovers[book.id]));
   const holderRef = useRef(null);
   const resolveUrlRef = useRef(resolveUrl);
   resolveUrlRef.current = resolveUrl;
@@ -1508,11 +1606,14 @@ function BookCoverThumbnail({ book, resolveUrl }) {
   useEffect(() => {
     if (!shouldLoad || cover) return undefined;
     let cancelled = false;
-    let pdf;
-    (async () => {
+    renderCoverWithSlot(async () => {
+      if (cancelled) return;
+      let pdf;
       try {
         const url = await resolveUrlRef.current(book);
-        pdf = await pdfjs.getDocument({ url, disableStream: true, disableAutoFetch: true }).promise;
+        // Stream the PDF so its first page starts painting as soon as those bytes
+        // arrive, instead of pdf.js pulling the file in piece-by-piece range reads.
+        pdf = await pdfjs.getDocument({ url }).promise;
         const page = await pdf.getPage(1);
         const baseViewport = page.getViewport({ scale: 1 });
         const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
@@ -1526,13 +1627,14 @@ function BookCoverThumbnail({ book, resolveUrl }) {
         if (cancelled) return;
         const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
         BOOK_COVER_CACHE.set(book.id, dataUrl);
+        persistBookCover(book.id, dataUrl);
         setCover(dataUrl);
       } catch {
         // Keep the default book icon if the cover can't be rendered.
       } finally {
         pdf?.destroy?.();
       }
-    })();
+    }).catch(() => {});
     return () => { cancelled = true; };
   }, [shouldLoad, cover, book]);
 
@@ -1692,6 +1794,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
+  // The pdf.js worker the open document was handed, so it can be ended with the document.
+  const pdfWorkerRef = useRef(null);
   const ocrRequestIdRef = useRef(0);
   const activeBookIdRef = useRef('');
   const readerDocumentRef = useRef(null);
@@ -1718,7 +1822,30 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const ignoreReaderClickUntilRef = useRef(0);
   const skipChromeToggleForNextClickRef = useRef(false);
 
-  const handleInitialPageRendered = useCallback(() => setOpeningBook(null), []);
+  // Resolved once the first page of a freshly opened book has actually been painted, so
+  // the page-text pipeline starts behind the visible page instead of alongside it.
+  // Reading an image-only page for OCR rasterizes that page a second time on the main
+  // thread, which competes directly with the frame the reader is waiting for.
+  const firstPagePaintRef = useRef(null);
+
+  const handleInitialPageRendered = useCallback(() => {
+    setOpeningBook(null);
+    firstPagePaintRef.current?.();
+    firstPagePaintRef.current = null;
+  }, []);
+
+  function waitForFirstPagePaint() {
+    return new Promise(resolve => {
+      firstPagePaintRef.current = resolve;
+      // A page that never reports back must not leave the text pipeline waiting forever.
+      window.setTimeout(() => {
+        if (firstPagePaintRef.current === resolve) {
+          firstPagePaintRef.current = null;
+          resolve();
+        }
+      }, 1500);
+    });
+  }
 
   function getSignedBookUrl(book) {
     const cached = signedBookUrlCacheRef.current.get(book.id);
@@ -1739,11 +1866,34 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   function prewarmBookUrl(book) {
     if (!supabase || !authUser) return;
+    // A touch starts with pointerdown, so booting the worker here means it is already
+    // running by the time the tap's click handler opens the book.
+    warmReaderPdfWorker();
     getSignedBookUrl(book).catch(() => {});
   }
 
+  // Shuts the open document down and ends the worker that was serving it. Unless the
+  // reader is going away for good, a replacement worker is booted so the next book opens
+  // without paying for the worker startup.
+  const releaseReaderDocument = useCallback((rearm = true) => {
+    const pdf = pdfRef.current;
+    const slot = pdfWorkerRef.current;
+    pdfRef.current = null;
+    pdfWorkerRef.current = null;
+    if (!pdf && !slot) return;
+    Promise.resolve(pdf?.destroy?.()).catch(() => {}).then(() => retireReaderPdfWorker(slot, rearm));
+  }, []);
+
+  // Boot the spare pdf.js worker as soon as the shelf is on screen, so the first
+  // book tap does not pay for worker startup even when no hover or touch lands
+  // on a book card first.
+  useEffect(() => {
+    if (hidden || authLoading || !authUser) return;
+    warmReaderPdfWorker();
+  }, [hidden, authLoading, authUser]);
+
   useEffect(() => () => {
-    pdfRef.current?.destroy?.();
+    releaseReaderDocument(false);
     readerPageFlipRef.current?.cancel?.();
     if (scrubRafRef.current) window.cancelAnimationFrame(scrubRafRef.current);
     window.clearTimeout(scrubTextTimerRef.current);
@@ -2832,22 +2982,38 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     resetHighlightState();
     setOpeningBook({ ...book, openingPage: startPage });
     onReaderOpenChange?.(true);
+    const workerSlot = takeReaderPdfWorker();
     try {
+      // The signed URL and the worker are both needed before pdf.js can read anything,
+      // so they are requested together rather than one after the other.
       const signedUrl = await getSignedBookUrl(book);
-      pdfRef.current?.destroy?.();
-      pdfRef.current = null;
-      const pdf = await pdfjs.getDocument({ url: signedUrl, rangeChunkSize: 256 * 1024, disableStream: true, disableAutoFetch: true }).promise;
+      releaseReaderDocument();
+      const pdf = await pdfjs.getDocument({ url: signedUrl, worker: workerSlot?.worker, rangeChunkSize: 256 * 1024 }).promise;
       pdfRef.current = pdf;
+      pdfWorkerRef.current = workerSlot;
       activeBookIdRef.current = book.id;
+      // Point the page state at the resume page before the viewer mounts, so the
+      // first painted frame is already the right page instead of whichever page
+      // the previous book (or the initial state) left behind.
+      pageNumberRef.current = startPage;
+      setPageNumber(startPage);
+      setScrubPage(startPage);
+      // Armed before the viewer mounts so the painted page cannot be missed.
+      const firstPagePainted = startMode === 'text' ? null : waitForFirstPagePaint();
       setDocumentHandle({ pdf, book });
       setSelectedId(book.id);
       setReaderMode(startMode === 'text' ? 'text' : 'pdf');
-      await readPage(pdf, startPage);
       if (startMode === 'text') {
+        await readPage(pdf, startPage);
         await new Promise(resolve => window.requestAnimationFrame(() => resolve()));
         setOpeningBook(null);
+      } else {
+        // Let the page paint first; the text extraction then runs behind it.
+        await firstPagePainted;
+        readPage(pdf, startPage);
       }
     } catch (openError) {
+      retireReaderPdfWorker(workerSlot);
       setError(friendlyError(openError));
       setOpeningBook(null);
       onReaderOpenChange?.(false);
@@ -2872,17 +3038,26 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const title = readableBookTitle(doc.name) || 'Shared document';
     setOpeningBook({ id: doc.id, title, openingPage: 1 });
     onReaderOpenChange?.(true);
+    const workerSlot = takeReaderPdfWorker();
     try {
-      pdfRef.current?.destroy?.();
-      pdfRef.current = null;
-      const pdf = await pdfjs.getDocument({ url: doc.src, disableStream: true, disableAutoFetch: true }).promise;
+      releaseReaderDocument();
+      const pdf = await pdfjs.getDocument({ url: doc.src, worker: workerSlot?.worker }).promise;
       pdfRef.current = pdf;
+      pdfWorkerRef.current = workerSlot;
       activeBookIdRef.current = '';
+      const firstPagePainted = waitForFirstPagePaint();
+      // Same as openBook: reset the page state so an incoming PDF never paints the
+      // page number the previous book left behind.
+      pageNumberRef.current = 1;
+      setPageNumber(1);
+      setScrubPage(1);
       setDocumentHandle({ pdf, book: { id: '', title, incoming: true } });
       setSelectedId('');
       setReaderMode('pdf');
-      await readPage(pdf, 1);
+      await firstPagePainted;
+      readPage(pdf, 1);
     } catch (openError) {
+      retireReaderPdfWorker(workerSlot);
       setError(friendlyError(openError));
       setOpeningBook(null);
       onReaderOpenChange?.(false);
@@ -3016,8 +3191,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       window.clearTimeout(readerPrefetchTimer);
       ocrRequestIdRef.current += 1;
       activeBookIdRef.current = '';
-      pdfRef.current?.destroy?.();
-      pdfRef.current = null;
+      releaseReaderDocument();
       onReaderOpenChange?.(false);
     }
     setBookPendingRemoval(null);
@@ -3063,8 +3237,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     window.clearTimeout(readerPrefetchTimer);
     ocrRequestIdRef.current += 1;
     activeBookIdRef.current = '';
-    pdfRef.current?.destroy?.();
-    pdfRef.current = null;
+    releaseReaderDocument();
     onReaderOpenChange?.(false);
   }
 

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
     "@capacitor/core": "^7.6.11",
     "@supabase/supabase-js": "^2.109.0",
     "pdfjs-dist": "^5.4.624",
