@@ -10,6 +10,7 @@ const ALLOWED_HOSTS = [
   'theverge.com', 'wired.com', 'technologyreview.com', 'arstechnica.com',
   'sciencedaily.com', 'medicalxpress.com', 'statnews.com', 'the-scientist.com',
   'nature.com', 'news.google.com', 'maktoobmedia.com', 'muslimmirror.com',
+  'venturebeat.com',
   'twocircles.net', 'millattimes.com', 'clarionindia.net', 'indiatomorrow.net',
   'ummid.com', 'siasat.com', 'milligazette.com', 'munsifdaily.com',
   'theaawaz.com', 'thequint.com', 'newslaundry.com', 'thenewsminute.com',

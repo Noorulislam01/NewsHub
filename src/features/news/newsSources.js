@@ -44,10 +44,11 @@ export const SOURCES=[
  {id:'medicalxpress',name:'Medical Xpress',searchHost:'medicalxpress.com',feeds:['https://medicalxpress.com/rss-feed/']},
  {id:'stat',name:'STAT',searchHost:'statnews.com',feeds:['https://www.statnews.com/feed/','https://www.statnews.com/category/health-tech/feed']},
  {id:'thescientist',name:'The Scientist',searchHost:'the-scientist.com',feeds:['https://www.the-scientist.com/atom/latest']},
- {id:'nature',name:'Nature News',searchHost:'nature.com',feeds:['https://www.nature.com/nature.rss']}
+ {id:'nature',name:'Nature News',searchHost:'nature.com',feeds:['https://www.nature.com/nature.rss']},
+ {id:'venturebeat',name:'VentureBeat',searchHost:'venturebeat.com',feeds:['https://venturebeat.com/feed/']}
 ];
 export const NEW_RESEARCH_SOURCE_IDS=['sciencedaily','medicalxpress','stat','thescientist','nature'];
-export const DEFAULT_PAPERS=['ht','hindu','ie','toi','ndtv','it','orf','cfr','techcrunch','verge','wired','mittr','ars',...NEW_RESEARCH_SOURCE_IDS];
+export const DEFAULT_PAPERS=['ht','hindu','ie','toi','ndtv','it','orf','cfr','techcrunch','verge','wired','mittr','ars','venturebeat',...NEW_RESEARCH_SOURCE_IDS];
 
 export const CATEGORIES=['All News','Politics','National','International','Opinion','Explained','Business','Economy','Technology','Artificial Intelligence','Science','Education','Sports','Cricket','Entertainment','Bollywood','Health','Muslims','Lifestyle','Environment','Crime','Government & Policies','Startups','Automobile','Agriculture'];
 /* Keyword rules use word boundaries. Publisher section labels take priority when they map to an app category. */
