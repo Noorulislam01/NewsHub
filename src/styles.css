@@ -934,7 +934,7 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 /* While a two-finger pinch is in progress the page is only stretched, never re-rendered, so
    the gesture can follow the fingers; the real canvas is drawn at the final zoom on release.
    Scoped to the single-page stage so scrolled-view pages keep their spacing. */
-.reader-pdf-viewer.is-pinching .reader-pdf-stage>.reader-pdf-page-frame{transform:scale(var(--reader-pinch-scale,1));transform-origin:top center}
+.reader-pdf-viewer.is-pinching .reader-pdf-stage>.reader-pdf-page-frame{transform:scale(var(--reader-pinch-scale,1));transform-origin:var(--reader-pinch-origin,top center)}
 /* Freezing the stage's own scrolling keeps the stretched page still under the fingers; the
    reader regains its scrollbars, and its centred position, as soon as the gesture ends. */
 .reader-pdf-viewer.is-pinching .reader-pdf-stage{overflow:hidden}
