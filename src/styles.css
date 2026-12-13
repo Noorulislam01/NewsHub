@@ -86,7 +86,7 @@ body.app-header-hidden .category-bar,body.app-header-hidden .research-subjects{t
 .briefing-answer-tool:hover{border-color:var(--accent);background:var(--surface);color:var(--ink)}
 .briefing-answer-tool svg{width:16px;height:16px;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .briefing-ask-form input:focus-visible{outline:0}
-.briefing-ask-state,.briefing-ask-error{margin:10px 0 0;font-size:.86rem}
+.briefing-ask-state,.briefing-ask-error{margin:10px 0 0;font-size:.86rem;white-space:nowrap}
 .briefing-ask-state{color:var(--mute)}
 .briefing-ask-error{color:var(--err)}
 .briefing-answer{position:relative;width:100%;max-height:min(58vh,680px);overflow:auto;margin:14px 0;padding:13px;border:1px solid var(--line);border-radius:14px;background:var(--surface);font-size:.9rem;box-shadow:0 8px 28px rgba(0,0,0,.18);scrollbar-width:thin;scrollbar-color:var(--line) var(--surface)}
