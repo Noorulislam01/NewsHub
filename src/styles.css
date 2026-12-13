@@ -756,7 +756,7 @@ body.filters-open{overflow:hidden}
 .reader-pdf-zoom{display:flex;align-items:center;gap:6px}
 .reader-pdf-zoom .btn{min-width:38px;min-height:36px;padding:6px 9px}
 .reader-fullscreen{font-size:.78rem}
-.reader-pdf-stage{height:min(72vh,900px);overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:18px;background:#454545;overscroll-behavior:contain;touch-action:pan-x pan-y pinch-zoom}
+.reader-pdf-stage{height:min(72vh,900px);overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:18px;background:#454545;overscroll-behavior:contain;touch-action:pan-x pan-y}
 .reader-pdf-stage canvas{display:block;flex:none;margin:0 auto;background:#fff;box-shadow:0 4px 20px rgba(0,0,0,.35)}
 .reader-pdf-viewer:fullscreen{position:fixed;inset:0;z-index:300;display:flex;flex-direction:column;border:0;border-radius:0}
 .reader-pdf-viewer:fullscreen .reader-pdf-stage{height:auto;flex:1}
@@ -859,12 +859,12 @@ main.book-reader-open{width:100%;max-width:none;margin:0;padding:0 0 calc(var(--
    PDF canvas inside a bounded scroll viewport so long pages can be scrolled. */
 .reader-open-layout{--reader-toolbar-height:104px}
 .reader-sticky-toolbar{top:0}
-.reader-pdf-stage{width:100%;height:calc(100dvh - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;max-height:none;overflow:auto;display:flex;align-items:safe center;justify-content:flex-start;padding:0;background:var(--bg);overscroll-behavior:contain;touch-action:pan-x pan-y pinch-zoom}
+.reader-pdf-stage{width:100%;height:calc(100dvh - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;max-height:none;overflow:auto;display:flex;align-items:safe center;justify-content:flex-start;padding:0;background:var(--bg);overscroll-behavior:contain;touch-action:pan-x pan-y}
 /* PDF.js paints the canvas and selectable text asynchronously. Prevent browser
    scroll anchoring from shifting the centered page as those layers settle. */
 main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-frame{overflow-anchor:none}
 .reader-pdf-stage canvas{display:block;flex:none;max-width:none;margin:0;background:#fff;box-shadow:none}
-@media(max-width:760px){.reader-open-layout{--reader-toolbar-height:96px}.reader-sticky-toolbar{top:0}.reader-pdf-stage{height:calc(100dvh - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;overflow:auto;touch-action:pan-x pan-y pinch-zoom}}
+@media(max-width:760px){.reader-open-layout{--reader-toolbar-height:96px}.reader-sticky-toolbar{top:0}.reader-pdf-stage{height:calc(100dvh - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;overflow:auto;touch-action:pan-x pan-y}}
 .reader-document-full .reader-text{width:min(calc(100% - 48px),1000px);margin:24px auto 80px;padding:12px 0;border:0;border-radius:0;background:transparent;box-shadow:none}
 @media(max-width:760px){.reader-document-full .reader-text{width:calc(100% - 36px);margin:18px auto 76px;padding:10px 0;border:0;border-radius:0;background:transparent;box-shadow:none}}
 .books-filter-layer{position:fixed;inset:0;z-index:95;display:grid;place-items:start center;padding:calc(78px + env(safe-area-inset-top,0px)) 20px 20px;background:rgba(8,12,20,.58);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
@@ -1255,7 +1255,7 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-toolbar-height) - var(--reader-dock-height));-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain}
 .reader-open-layout.reader-chrome-hidden .reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height))}
 .reader-action-dock{bottom:var(--reader-keyboard-inset,0px)}
-@media(max-width:760px){.reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y pinch-zoom}.reader-action-dock .reader-question-form input{font-size:16px}.reader-open-layout.reader-keyboard-open{--reader-toolbar-height:0px}.reader-open-layout.reader-keyboard-open .reader-sticky-toolbar{position:fixed;top:0;right:0;left:0;transform:translateY(-110%);visibility:hidden;opacity:0;pointer-events:none}.reader-open-layout.reader-keyboard-open .reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height))}.reader-open-layout.reader-keyboard-open .reader-document-full .reader-text{min-height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height) - 24px);margin:12px auto 24px}}
+@media(max-width:760px){.reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-toolbar-height) - var(--reader-dock-height));min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y}.reader-action-dock .reader-question-form input{font-size:16px}.reader-open-layout.reader-keyboard-open{--reader-toolbar-height:0px}.reader-open-layout.reader-keyboard-open .reader-sticky-toolbar{position:fixed;top:0;right:0;left:0;transform:translateY(-110%);visibility:hidden;opacity:0;pointer-events:none}.reader-open-layout.reader-keyboard-open .reader-pdf-stage{height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height))}.reader-open-layout.reader-keyboard-open .reader-document-full .reader-text{min-height:calc(var(--reader-viewport-height,100dvh) - var(--reader-dock-height) - 24px);margin:12px auto 24px}}
 main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:0;overflow:hidden;flex:1 1 0;padding:0}
 .reader-open-layout{height:var(--reader-viewport-height,100dvh);min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .reader-document-full{min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}

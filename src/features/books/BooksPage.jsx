@@ -1811,6 +1811,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const dictionaryMenuRef = useRef(null);
   const dictionaryMenuCloseTimerRef = useRef(0);
   const readerTouchStartRef = useRef(null);
+  // Two-finger pinch state for the PDF view: the distance between the fingers when the
+  // gesture began and the zoom level at that moment, so each move can be scaled against it.
+  const readerPinchRef = useRef(null);
   const readerLastTapRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
   const dictionarySelectionTimerRef = useRef(null);
@@ -3657,7 +3660,24 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     toggleReaderChrome();
   }
 
+  // Android's WebView ships with built-in zoom switched off, so a two-finger pinch never
+  // reaches the page as a zoom. The gesture is measured by hand instead: the finger
+  // spacing is recorded when the second finger lands, and every move scales the zoom that
+  // was active then by how far the fingers have spread, exactly the range the +/− buttons
+  // drive. A pending swipe or dictionary long-press is abandoned so the pinch is not read
+  // as either.
+  function beginReaderPinch(event) {
+    const [first, second] = event.touches;
+    readerTouchStartRef.current = null;
+    window.clearTimeout(dictionaryLongPressTimerRef.current);
+    readerPinchRef.current = {
+      distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY),
+      zoom: pdfZoom
+    };
+  }
+
   function handleReadableTouchStart(event) {
+    if (readerMode === 'pdf' && event.touches.length === 2) { beginReaderPinch(event); return; }
     handleReaderTouchStart(event);
     window.clearTimeout(dictionaryLongPressTimerRef.current);
     if (event.touches.length !== 1) return;
@@ -3672,6 +3692,15 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
 
   function handleReadableTouchMove(event) {
+    const pinch = readerPinchRef.current;
+    if (pinch && event.touches.length === 2) {
+      const [first, second] = event.touches;
+      const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
+      if (pinch.distance > 1 && distance > 1) {
+        setPdfZoom(Math.max(0.6, Math.min(2.4, Math.round(pinch.zoom * (distance / pinch.distance) * 10) / 10)));
+      }
+      return;
+    }
     const start = readerTouchStartRef.current;
     const touch = event.touches[0];
     if (!start || !touch) return;
@@ -3693,6 +3722,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   function handleReaderTouchEnd(event) {
     window.clearTimeout(dictionaryLongPressTimerRef.current);
     dictionaryLongPressTimerRef.current = null;
+    // A pinch is not a page swipe, and the finger that lifts first would otherwise be read
+    // as a drag from wherever the pinch started, so the gesture ends here.
+    if (readerPinchRef.current) {
+      readerPinchRef.current = null;
+      readerTouchStartRef.current = null;
+      ignoreReaderClickUntilRef.current = Date.now() + 500;
+      return;
+    }
     const start = readerTouchStartRef.current;
     readerTouchStartRef.current = null;
     const touch = event.changedTouches[0];
@@ -3879,8 +3916,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </section>}
           </div>
           {readerMode === 'pdf'
-            ? <div key="pdf-viewer" className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
-            : <div key="reader-text" className="reader-text" role="region" tabIndex={0} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : 'No selectable text was found on this page.'}</div>}
+            ? <div key="pdf-viewer" className="reader-pdf-viewer" role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
+            : <div key="reader-text" className="reader-text" role="region" tabIndex={0} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : 'No selectable text was found on this page.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>
