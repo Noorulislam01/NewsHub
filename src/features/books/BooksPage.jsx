@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -1368,7 +1368,10 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory, 
   return <div className="reader-pdf-stage" ref={stageRef} onScroll={() => { const el = stageRef.current; if (el && scrollMemory?.current && el.scrollWidth > 0) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth; }} aria-label={`PDF page ${pageNumber}`}><div className="reader-pdf-page-frame" ref={pageFrameRef} data-pdf-tone={tone} data-page={pageNumber}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label="Selectable PDF text" /><div className="reader-highlight-layer" ref={highlightLayerRef} data-page={pageNumber} aria-hidden="true" /></div></div>;
 }
 
-function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, decorateLayer, decorateData }) {
+// Memoised so that scrolling — which re-renders the whole reader on every page change — does
+// not make every page in the column reconcile again; only the pages whose own props (zoom
+// width, colour) actually changed re-render. This is what keeps a long book smooth to scroll.
+const PdfScrollPage = memo(function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, decorateLayer, decorateData }) {
   const holderRef = useRef(null);
   const canvasRef = useRef(null);
   const textLayerRef = useRef(null);
@@ -1475,7 +1478,7 @@ function PdfScrollPage({ pdf, pageNumber, width, aspect, tone, onRendered, decor
   }, [visible, layerTick, decorateLayer, decorateData, pageNumber, width]);
 
   return <div className="reader-pdf-scroll-page" ref={holderRef} data-pdf-tone={tone} data-page={pageNumber} style={{ width: `${width}px`, aspectRatio: String(aspect) }} aria-label={`PDF page ${pageNumber}`}><canvas ref={canvasRef} /><div className="reader-pdf-text-layer textLayer" ref={textLayerRef} aria-label={`Selectable text for page ${pageNumber}`} /><div className="reader-highlight-layer" ref={highlightLayerRef} data-page={pageNumber} aria-hidden="true" /></div>;
-}
+});
 
 function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, scrollMemory, decorateLayer, decorateData }) {
   const scrollRef = useRef(null);
@@ -1485,6 +1488,11 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, 
   const rafRef = useRef(0);
   const firstRenderedRef = useRef(false);
   const scrollWidthRef = useRef(0);
+  // Until this timestamp the scroll handler ignores the "which page is on screen" question.
+  // A zoom re-lays the column out and re-scrolls it (and the browser may clamp the offset while
+  // the column shrinks), which slides a different page under the top of the viewport — that is
+  // not a page turn, so the number is held until the reader scrolls again.
+  const suppressPageRef = useRef(0);
   const onChangeRef = useRef(onPageChange);
   onChangeRef.current = onPageChange;
   const handlePageRendered = useCallback(() => {
@@ -1520,6 +1528,9 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, 
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = 0;
       if (el.scrollWidth > 0 && scrollMemory?.current) scrollMemory.current.center = (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth;
+      // Zoom-driven scrolling is not a page turn — the page number is only allowed to move once
+      // the reader scrolls the column themselves again.
+      if (Date.now() < suppressPageRef.current) return;
       const current = Math.max(1, Math.min(pdf.numPages, Math.round(el.scrollTop / step) + 1));
       if (lastPageRef.current !== current) {
         lastPageRef.current = current;
@@ -1536,10 +1547,18 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, 
   }, [pageNumber, width, step]);
 
   // Hold the horizontal position steady: centre the page once it is laid out and keep
-  // the same centre point while zooming, so the view never drifts sideways.
-  useEffect(() => {
+  // the same centre point while zooming, so the view never drifts sideways. A layout effect so
+  // the new size is centred in the same frame it is laid out — a passive effect would let the
+  // re-sized page paint off-centre for a frame, which reads as the page sliding sideways. It is
+  // declared before the pinch-focus restore below so that, when a pinch set an anchor, the
+  // anchor is applied last and wins.
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !width) return;
+    // A fresh layout means the zoom changed (or the column was resized), not that the reader
+    // turned a page: hold the page number and ignore the scroll events this reflow fires.
+    suppressPageRef.current = Date.now() + 400;
+    lastPageRef.current = pageNumber;
     const max = el.scrollWidth - el.clientWidth;
     if (max <= 0) {
       el.scrollLeft = 0;
@@ -1551,7 +1570,28 @@ function PdfScrollView({ pdf, pageNumber, zoom, tone, onPageChange, onRendered, 
     scrollWidthRef.current = el.scrollWidth;
   }, [pageWidth, width, scrollMemory]);
 
-  return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}>{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} decorateLayer={decorateLayer} decorateData={decorateData} />)}</div>;
+  // A pinch reports the page point it held between the fingers and where on screen that point
+  // sat. Once the column has been re-laid out at the new zoom this puts the very same point
+  // back in the very same place, so the page does not jump out from under the reader the
+  // moment the stretched preview is replaced by the freshly rendered one. Runs as a layout
+  // effect so the new scroll position is set before the browser paints the new frame.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const focus = scrollMemory?.current?.focus;
+    if (!el || !width || !focus || !focus.page) return;
+    scrollMemory.current.focus = null;
+    const page = Math.max(1, Math.min(pdf.numPages, focus.page));
+    const pageHeight = pageWidth / aspect;
+    // Pages narrower than the column are centred by their auto margins, so the page's own left
+    // edge sits inset from the content origin; account for that before placing the pinched point.
+    const pageLeft = Math.max(0, (el.clientWidth - pageWidth) / 2);
+    const maxLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    el.scrollTop = Math.max(0, Math.min(maxTop, (page - 1) * step + focus.y * pageHeight - focus.offsetY));
+    el.scrollLeft = Math.max(0, Math.min(maxLeft, pageLeft + focus.x * pageWidth - focus.offsetX));
+  }, [pageWidth, width, step, aspect, pdf.numPages, scrollMemory]);
+
+  return <div className="reader-pdf-scroll" ref={scrollRef} onScroll={handleScroll} style={{ '--reader-pdf-gap': `${gap}px` }}><div className="reader-pdf-scroll-track">{width > 0 && Array.from({ length: pdf.numPages }, (_, index) => index + 1).map(number => <PdfScrollPage key={number} pdf={pdf} pageNumber={number} width={pageWidth} aspect={aspect} tone={tone} onRendered={handlePageRendered} decorateLayer={decorateLayer} decorateData={decorateData} />)}</div></div>;
 }
 
 // A cover is rendered from the PDF's first page, so producing one costs a download and
@@ -3714,6 +3754,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const viewer = readerPdfViewerRef.current;
     const stage = viewer?.querySelector('.reader-pdf-stage');
     const frame = stage?.querySelector('.reader-pdf-page-frame');
+    const scroller = viewer?.querySelector('.reader-pdf-scroll');
     if (stage && frame) {
       const stageRect = stage.getBoundingClientRect();
       const frameRect = frame.getBoundingClientRect();
@@ -3725,6 +3766,27 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         // scrolled to put the very same point back under the same spot when the fingers lift.
         focus = { x: focusX, y: focusY, offsetX: midX - stageRect.left, offsetY: midY - stageRect.top };
         viewer.style.setProperty('--reader-pinch-origin', `${(focusX * 100).toFixed(4)}% ${(focusY * 100).toFixed(4)}%`);
+      }
+    } else if (scroller) {
+      // Scrolled view: the pinch is over whichever page the fingers straddle, so the page under
+      // the midpoint is found first — its own box then gives the page-relative point to anchor on.
+      const scrollerRect = scroller.getBoundingClientRect();
+      const pages = scroller.querySelectorAll('.reader-pdf-scroll-page');
+      let pageEl = document.elementFromPoint?.(midX, midY)?.closest?.('.reader-pdf-scroll-page') || null;
+      if (!pageEl && pages.length) {
+        const uniform = scroller.scrollHeight / pages.length || 1;
+        const index = Math.max(0, Math.min(pages.length - 1, Math.floor((scroller.scrollTop + (midY - scrollerRect.top)) / uniform)));
+        pageEl = pages[index];
+      }
+      const pageRect = pageEl?.getBoundingClientRect();
+      if (pageRect && pageRect.width > 0 && pageRect.height > 0) {
+        const clamp = value => Math.min(1, Math.max(0, value));
+        const focusX = clamp((midX - pageRect.left) / pageRect.width);
+        const focusY = clamp((midY - pageRect.top) / pageRect.height);
+        focus = { x: focusX, y: focusY, offsetX: midX - scrollerRect.left, offsetY: midY - scrollerRect.top, page: Number(pageEl.dataset.page) || 1 };
+        // The whole column is stretched about the pinched point, measured in the scroller's own
+        // content space, so the page grows and shrinks under the fingers.
+        viewer.style.setProperty('--reader-pinch-origin', `${Math.max(0, midX - scrollerRect.left + scroller.scrollLeft).toFixed(2)}px ${Math.max(0, midY - scrollerRect.top + scroller.scrollTop).toFixed(2)}px`);
       }
     }
     readerPinchRef.current = {
@@ -3808,6 +3870,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     readerTouchStartRef.current = null;
     const touch = event.changedTouches[0];
     if (!start || !touch || !documentHandle?.pdf) return;
+    // Only a page shown at fit width can be swiped sideways to the next one. A magnified page is
+    // panned with one finger instead, so a drag across it must never be read as a page swipe —
+    // that is what made a pan change the page.
+    if (readerMode === 'pdf' && pdfZoom > 1) return;
     // A horizontal drag that produced a text selection is not a page swipe.
     if (window.getSelection?.()?.toString()) return;
     const deltaX = touch.clientX - start.x;

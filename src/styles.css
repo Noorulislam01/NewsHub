@@ -1298,8 +1298,14 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-pdf-tone-picker button.is-active{border-color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 36%,transparent)}
 .reader-pdf-tone-picker button i{width:14px;height:14px;flex:none;border:1px solid color-mix(in srgb,var(--ink) 28%,transparent);border-radius:50%}
 .reader-nav-picker>div{grid-template-columns:repeat(2,minmax(0,1fr))}
-.reader-pdf-scroll{position:relative;width:100%;min-height:0;flex:1;overflow-y:auto;overflow-x:auto;background:var(--bg);overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;-ms-overflow-style:none}
+.reader-pdf-scroll{position:relative;width:100%;min-height:0;flex:1;overflow-y:auto;overflow-x:auto;background:var(--bg);overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;-ms-overflow-style:none;touch-action:pan-x pan-y;overflow-anchor:none}
 .reader-pdf-scroll::-webkit-scrollbar{display:none;width:0;height:0}
+.reader-pdf-scroll-track{width:100%}
+/* The scrolled view gets the same live stretch as the single-page stage: while a two-finger pinch
+   is down the whole column is scaled about the pinched point — free for the compositor to follow —
+   and the pages are re-rendered once, at the final zoom, when the fingers lift. */
+.reader-pdf-viewer.is-pinching .reader-pdf-scroll{overflow:hidden}
+.reader-pdf-viewer.is-pinching .reader-pdf-scroll>.reader-pdf-scroll-track{transform:scale(var(--reader-pinch-scale,1));transform-origin:var(--reader-pinch-origin,top left);will-change:transform}
 .reader-pdf-scroll-page{position:relative;display:block;flex:none;margin:0 auto var(--reader-pdf-gap,14px);background:#fff;box-shadow:0 6px 22px rgba(0,0,0,.22);overflow:hidden}
 .reader-pdf-scroll-page canvas{display:block;width:100%;height:100%;background:#fff}
 .reader-pdf-scroll-page .reader-pdf-text-layer{position:absolute;inset:0}
