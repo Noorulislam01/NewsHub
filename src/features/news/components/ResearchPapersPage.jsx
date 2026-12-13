@@ -33,8 +33,8 @@ const RESEARCH_SOURCES = [
 const ALL_RESEARCH_SOURCE_IDS = RESEARCH_SOURCES.map(source => source.id);
 const RESEARCH_DATE_RANGES = [
   { id: 'latest', label: 'Latest' },
-  { id: '24', label: '1 Day' },
-  { id: '168', label: '7 Days' },
+  { id: '24', label: 'Last 24 Hours' },
+  { id: '168', label: 'Last 7 Days' },
   { id: '720', label: '1 Month' }
 ];
 const RESEARCH_SUBJECT_ITEMS = SUBJECTS.map(item => ({ id: item.id, name: item.label }));
