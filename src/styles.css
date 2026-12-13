@@ -931,6 +931,13 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-pdf-stage{scrollbar-width:none;-ms-overflow-style:none}
 .reader-pdf-stage::-webkit-scrollbar{display:none;width:0;height:0}
 .reader-pdf-page-frame{position:relative;display:block;flex:none;max-width:none;margin:0 auto}
+/* While a two-finger pinch is in progress the page is only stretched, never re-rendered, so
+   the gesture can follow the fingers; the real canvas is drawn at the final zoom on release.
+   Scoped to the single-page stage so scrolled-view pages keep their spacing. */
+.reader-pdf-viewer.is-pinching .reader-pdf-stage>.reader-pdf-page-frame{transform:scale(var(--reader-pinch-scale,1));transform-origin:top center}
+/* Freezing the stage's own scrolling keeps the stretched page still under the fingers; the
+   reader regains its scrollbars, and its centred position, as soon as the gesture ends. */
+.reader-pdf-viewer.is-pinching .reader-pdf-stage{overflow:hidden}
 .reader-pdf-page-frame canvas{position:relative;z-index:0}
 .reader-pdf-text-layer.textLayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor)*var(--min-font-size));--min-font-size-inv:calc(1/var(--min-font-size));color-scheme:only light;forced-color-adjust:none;caret-color:CanvasText;position:absolute;inset:0;z-index:1;overflow:clip;line-height:1;opacity:1;color:transparent;text-align:initial;text-size-adjust:none;-webkit-text-size-adjust:none;transform-origin:0 0;user-select:text;-webkit-user-select:text}
 .reader-pdf-text-layer.textLayer :is(span,br){position:absolute;color:transparent;white-space:pre;cursor:text;transform-origin:0 0}
