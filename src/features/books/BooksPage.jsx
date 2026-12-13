@@ -64,6 +64,10 @@ const MAX_CANVAS_PIXELS = 16_000_000;
 // about how far the page may be stretched. The bitmap itself is capped by MAX_CANVAS_PIXELS,
 // so the extra magnification costs sharpness rather than memory.
 const PDF_MIN_ZOOM = 0.6;
+// The mobile reader stops zooming out at Fit: a page smaller than the width of a phone screen
+// only trades readable text for empty margins. A wide screen keeps the smaller floor, where
+// seeing a whole page below fit width is a real thing to want.
+const PDF_MOBILE_MIN_ZOOM = 1;
 const PDF_MAX_ZOOM = 5;
 // iOS (WebKit) suppresses its native selection UI for ranges applied from script, so the
 // draggable selection handles never appear and the reader cannot stretch a highlight the
@@ -1817,6 +1821,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const setActiveTone = readerMode === 'pdf' ? setPdfTone : setReaderTextTone;
   const activeZoom = readerMode === 'pdf' ? pdfZoom : readerTextZoom;
   const setActiveZoom = readerMode === 'pdf' ? setPdfZoom : setReaderTextZoom;
+  // Whether the reader is in its mobile layout is a window-width question, not a platform one, so
+  // a narrow browser window gets the same treatment as the app on a phone. The floor is mirrored
+  // into a ref so the save/restore paths can read the current one without depending on it.
+  const pdfMinZoom = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 760px)')?.matches ? PDF_MOBILE_MIN_ZOOM : PDF_MIN_ZOOM;
+  const pdfMinZoomRef = useRef(pdfMinZoom);
+  pdfMinZoomRef.current = pdfMinZoom;
+  // A zoom chosen on a wide screen can sit below the floor the mobile reader allows, so the floor
+  // is applied to it whenever it rises — including a window narrowed while the reader is open.
+  useLayoutEffect(() => {
+    setPdfZoom(value => (value < pdfMinZoom ? pdfMinZoom : value));
+  }, [pdfMinZoom]);
   // Appearance preferences are account-wide: hydrate them once the signed-in user is
   // known, then save every change so a reopen (or a new app launch) keeps the same look.
   const readerPrefsUserIdRef = useRef('');
@@ -1826,7 +1841,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (stored?.userId === authUser.id) {
       if (stored.pdfTone) setPdfTone(stored.pdfTone);
       if (stored.readerTextTone) setReaderTextTone(stored.readerTextTone);
-      if (Number.isFinite(stored.pdfZoom)) setPdfZoom(stored.pdfZoom);
+      if (Number.isFinite(stored.pdfZoom)) setPdfZoom(Math.max(stored.pdfZoom, pdfMinZoomRef.current));
       if (Number.isFinite(stored.readerTextZoom)) setReaderTextZoom(stored.readerTextZoom);
       if (typeof stored.pdfScroll === 'boolean') setPdfScroll(stored.pdfScroll);
       if (Array.isArray(stored.dictionarySources)) {
@@ -3818,7 +3833,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const [first, second] = event.touches;
       const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
       if (pinch.startDistance > 1 && distance > 1) {
-        const zoom = Math.max(PDF_MIN_ZOOM, Math.min(PDF_MAX_ZOOM, pinch.startZoom * (distance / pinch.startDistance)));
+        const zoom = Math.max(pdfMinZoomRef.current, Math.min(PDF_MAX_ZOOM, pinch.startZoom * (distance / pinch.startDistance)));
         pinch.zoom = zoom;
         setReaderPinchScale(zoom / pinch.startZoom);
       }
@@ -4049,7 +4064,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               </div>
               <div className="reader-pdf-zoom" aria-label="Zoom controls">
                 <button className="btn reader-fullscreen" type="button" onClick={() => { if (!document.fullscreenElement) { readerDocumentRef.current?.requestFullscreen?.()?.catch(() => setError('Full-screen viewing is not available in this browser.')); } else document.exitFullscreen?.(); }}>{isFullscreen ? 'Exit full screen' : 'Full screen'}</button>
-                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={activeZoom <= (readerMode === 'pdf' ? PDF_MIN_ZOOM : 0.6)} onClick={() => setActiveZoom(value => readerMode === 'pdf' ? Math.round(Math.max(PDF_MIN_ZOOM, value / 1.25) * 100) / 100 : Math.round(Math.max(0.6, value - 0.1) * 10) / 10)}>−</button>
+                <button className="btn" type="button" aria-label="Zoom out" title="Zoom out" disabled={activeZoom <= (readerMode === 'pdf' ? pdfMinZoom : 0.6)} onClick={() => setActiveZoom(value => readerMode === 'pdf' ? Math.round(Math.max(pdfMinZoom, value / 1.25) * 100) / 100 : Math.round(Math.max(0.6, value - 0.1) * 10) / 10)}>−</button>
                 <button className="btn" type="button" title="Fit page to width" onClick={() => setActiveZoom(1)}>Fit</button>
                 <button className="btn" type="button" aria-label="Zoom in" title="Zoom in" disabled={activeZoom >= (readerMode === 'pdf' ? PDF_MAX_ZOOM : 2.4)} onClick={() => setActiveZoom(value => readerMode === 'pdf' ? Math.round(Math.min(PDF_MAX_ZOOM, value * 1.25) * 100) / 100 : Math.round(Math.min(2.4, value + 0.1) * 10) / 10)}>+</button>
               </div>
