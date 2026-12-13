@@ -534,10 +534,13 @@ body.filters-open{overflow:hidden}
 .library-heading{margin:0;color:var(--ink);font-size:clamp(1.4rem,3vw,1.8rem);line-height:1.3}
 .library-heading-group p{margin:5px 0 0;color:var(--mute);font-size:.88rem}
 .library-section-tabs{position:sticky;top:64px;z-index:12;display:flex;gap:8px;margin:0 -16px 14px;padding:8px 16px 12px;border-bottom:1px solid var(--line);background:var(--bg)}
-.library-section-tabs button{min-height:40px;padding:8px 14px;display:inline-flex;align-items:center;gap:9px;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--ink);font:600 .86rem system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease}
+.library-section-tabs button{position:relative;min-height:40px;padding:8px 14px;display:inline-flex;align-items:center;gap:9px;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--ink);font:600 .86rem system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease}
 .library-section-tabs button:hover{border-color:var(--accent)}
 .library-section-tabs button.is-active{border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}
-.library-section-tabs small{min-width:22px;padding:2px 6px;border-radius:99px;background:color-mix(in srgb,var(--surface) 72%,transparent);font-size:.72rem;text-align:center}
+.library-section-tabs small{color:var(--accent);font-size:.86rem;font-weight:700;line-height:1}
+.library-section-tabs button.is-active small{color:var(--accent-ink)}
+.library-tab-new{position:absolute;top:-7px;right:-7px;min-width:20px;height:18px;padding:0 6px;border-radius:9px;border:2px solid var(--bg);background:var(--accent);color:var(--accent-ink);font:700 .68rem/14px system-ui,-apple-system,"Segoe UI",sans-serif;font-style:normal;text-align:center;pointer-events:none}
+.library-section-tabs button.is-active .library-tab-new{background:var(--surface);color:var(--accent)}
 .research-doi{color:var(--accent);text-decoration:none}
 .research-doi:hover{text-decoration:underline}
 .research-access-note{color:var(--mute);font-weight:400}

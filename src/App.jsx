@@ -39,6 +39,19 @@ function isResearchArticle(article) {
   return article?.kind === 'research';
 }
 
+// Tracks how many saved items each Library section had when it was last opened,
+// so a tab can show a dot only while it holds items the reader hasn't seen.
+const LIBRARY_SEEN_COUNTS_KEY = 'onh_library_seen_counts_v1';
+
+function readLibrarySeenCounts() {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(LIBRARY_SEEN_COUNTS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 /** React owns the application UI and news feed lifecycle. */
 export default function App() {
   const [preferences, setPreferences] = useState(loadPreferences);
@@ -103,6 +116,24 @@ export default function App() {
   const savedResearchArticles = savedArticles.filter(isResearchArticle);
   const savedNewsGroups = savedNewsArticles.map(main => ({ main, others: [] }));
   const feed = useNewsFeed(preferences, newsSearch, savedArticles, activeTab === 'library');
+  const [librarySeenCounts, setLibrarySeenCounts] = useState(readLibrarySeenCounts);
+  const libraryCounts = { news: savedNewsArticles.length, research: savedResearchArticles.length, books: libraryBookCount };
+  const libraryNewCounts = {
+    news: Math.max(0, libraryCounts.news - (Number(librarySeenCounts.news) || 0)),
+    research: Math.max(0, libraryCounts.research - (Number(librarySeenCounts.research) || 0)),
+    books: Math.max(0, libraryCounts.books - (Number(librarySeenCounts.books) || 0))
+  };
+  // Opening a Library section marks everything currently in it as seen; the badge
+  // disappears and only returns when the count grows past this point again.
+  useEffect(() => {
+    if (activeTab !== 'library') return;
+    setLibrarySeenCounts(current => {
+      if ((Number(current[librarySection]) || 0) === libraryCounts[librarySection]) return current;
+      const next = { ...current, [librarySection]: libraryCounts[librarySection] };
+      try { window.localStorage.setItem(LIBRARY_SEEN_COUNTS_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
+      return next;
+    });
+  }, [activeTab, librarySection, libraryCounts.news, libraryCounts.research, libraryCounts.books]);
   useEffect(() => {
     if (!startupRefreshPolicy.current.news || initialNewsRefreshStarted.current) return;
     initialNewsRefreshStarted.current = true;
@@ -484,12 +515,15 @@ export default function App() {
           </div>
           <nav className="library-section-tabs ui" aria-label="Library sections">
           <button className={librarySection === 'news' ? 'is-active' : ''} type="button" aria-pressed={librarySection === 'news'} onClick={() => setLibrarySection('news')}>
+            {libraryNewCounts.news > 0 && <i className="library-tab-new" aria-hidden="true">+{libraryNewCounts.news}</i>}
             <span>News</span><small>{savedNewsArticles.length}</small>
           </button>
           <button className={librarySection === 'research' ? 'is-active' : ''} type="button" aria-pressed={librarySection === 'research'} onClick={() => setLibrarySection('research')}>
+            {libraryNewCounts.research > 0 && <i className="library-tab-new" aria-hidden="true">+{libraryNewCounts.research}</i>}
             <span>Research</span><small>{savedResearchArticles.length}</small>
           </button>
           <button className={librarySection === 'books' ? 'is-active' : ''} type="button" aria-pressed={librarySection === 'books'} onClick={() => setLibrarySection('books')}>
+            {libraryNewCounts.books > 0 && <i className="library-tab-new" aria-hidden="true">+{libraryNewCounts.books}</i>}
             <span>Books</span><small>{libraryBookCount}</small>
           </button>
           </nav>
