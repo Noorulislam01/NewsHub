@@ -99,7 +99,7 @@ body.app-header-hidden .category-bar,body.app-header-hidden .research-subjects{t
 .briefing-answer-text{white-space:normal;line-height:1.6}
 .briefing-chat-turn+.briefing-chat-turn{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .briefing-chat-question{width:fit-content;max-width:88%;margin:0 0 12px auto;padding:9px 13px;border:1px solid var(--line);border-radius:16px 16px 4px 16px;background:var(--chip);color:var(--ink);font:500 .92rem/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:anywhere}
-.briefing-chat-response{width:fit-content;max-width:100%;margin:0 auto 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:4px 16px 16px 16px;background:var(--bg);overflow-wrap:break-word;font-size:.92rem}
+.briefing-chat-response{width:fit-content;max-width:100%;margin:0 auto 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:4px 16px 16px 16px;background:var(--bg);overflow-wrap:anywhere;font-size:.92rem}
 .briefing-chat-response .briefing-answer-sources{border-color:var(--line)}
 .briefing-answer-text p{margin:0 0 8px}
 .briefing-answer-text p:last-child{margin-bottom:0}
@@ -694,7 +694,7 @@ body.filters-open{overflow:hidden}
 .briefing-answer-sources span{font-size:.94em}
 .briefing-chat-turn+.briefing-chat-turn{margin-top:8px;padding-top:6px}
 .briefing-chat-question{padding:7px 10px;font-size:.84rem}
-.briefing-chat-response{padding:8px 10px;font-size:.86rem;overflow-wrap:break-word}
+.briefing-chat-response{padding:8px 10px;font-size:.86rem}
 .briefing-answer-text p{margin:0 0 4px}
 .briefing-answer-text h4{margin:1px 0 4px;font-size:.88rem}
 .briefing-answer-text{line-height:1.5}}
