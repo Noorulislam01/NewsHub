@@ -1,5 +1,6 @@
 package com.noorulislam.onenewshub;
 
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.ViewGroup;
 import android.webkit.WebView;
@@ -15,15 +16,22 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(IncomingPdfPlugin.class);
+        registerPlugin(SystemBarsPlugin.class);
         super.onCreate(savedInstanceState);
 
-        // Android 15 forces edge-to-edge. Keep the system status/navigation bar
-        // icons DARK so clock, battery, signal, notifications, etc. stay visible
-        // against the app's light background.
+        // Android 15 forces edge-to-edge. Give the status/navigation bar strips an
+        // initial colour matching the app so they never flash the platform grey;
+        // the web layer refines this (SystemBars plugin) once the theme is known.
+        boolean darkTheme = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        getWindow().getDecorView().setBackgroundColor(darkTheme ? 0xFF1B2029 : 0xFFFFFFFF);
+
+        // Keep the system status/navigation bar icons (clock, battery, signal,
+        // notifications) readable against the app background.
         WindowInsetsControllerCompat insetsController =
                 WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        insetsController.setAppearanceLightStatusBars(true);
-        insetsController.setAppearanceLightNavigationBars(true);
+        insetsController.setAppearanceLightStatusBars(!darkTheme);
+        insetsController.setAppearanceLightNavigationBars(!darkTheme);
 
         // Keep the WebView clear of the system bars AND the on-screen keyboard.
         // Without this, Android 15 edge-to-edge leaves focused inputs (search,

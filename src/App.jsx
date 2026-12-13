@@ -19,6 +19,7 @@ import AuthDialog from './features/auth/components/AuthDialog.jsx';
 import { useAuth } from './features/auth/AuthProvider.jsx';
 import { readSharedArticle } from './shared/sharedArticle.js';
 import { isNativeApp, subscribeToIncomingPdf } from './shared/incomingPdf.js';
+import { applySystemBarBackground } from './shared/systemBars.js';
 import { App as CapacitorApp } from '@capacitor/app';
 
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
@@ -223,6 +224,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme;
     savePreferences(preferences);
+    applySystemBarBackground(preferences.theme);
   }, [preferences]);
 
   useEffect(() => {
