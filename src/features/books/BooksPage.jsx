@@ -1308,17 +1308,20 @@ function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory, 
           }
           stageScrollWidthRef.current = stage.scrollWidth;
         }
-        // A pinch reports the page point it kept under the middle of the reader, so the fresh
-        // canvas is scrolled to hold that point there — otherwise the page would jump to a
-        // different part of itself the moment the real render replaced the stretched preview.
-        const focusY = scrollMemory?.current?.vcenter;
-        if (stage && focusY != null) {
-          scrollMemory.current.vcenter = null;
+        // A pinch reports the page point it held between the fingers and where on screen that
+        // point sat, so the fresh canvas is scrolled to hold it in exactly the same place —
+        // otherwise the page would jump the moment the real render replaced the stretched preview.
+        const focus = scrollMemory?.current?.focus;
+        if (stage && focus) {
+          scrollMemory.current.focus = null;
           const frameRect = frame.getBoundingClientRect();
           const stageRect = stage.getBoundingClientRect();
-          const contentTop = frameRect.top - stageRect.top + stage.scrollTop;
+          const maxLeft = Math.max(0, stage.scrollWidth - stage.clientWidth);
           const maxTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
-          stage.scrollTop = Math.max(0, Math.min(maxTop, contentTop + focusY * frameRect.height - stage.clientHeight / 2));
+          const targetLeft = stage.scrollLeft + (frameRect.left - stageRect.left) + focus.x * frameRect.width - focus.offsetX;
+          const targetTop = stage.scrollTop + (frameRect.top - stageRect.top) + focus.y * frameRect.height - focus.offsetY;
+          stage.scrollLeft = Math.max(0, Math.min(maxLeft, targetLeft));
+          stage.scrollTop = Math.max(0, Math.min(maxTop, targetTop));
         }
         onRendered?.();
         const textContent = await page.getTextContent();
@@ -3691,14 +3694,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     viewer.classList.add('is-pinching');
   }
 
-  // The stretch is anchored on the page rather than on the fingers: the point of the page
-  // sitting under the middle of the reader is the fixed point, so the page grows and shrinks
-  // in place instead of sliding toward whichever spot the pinch happened to land on.
+  // The stretch is anchored on the spot the fingers are actually pinching: the page point
+  // between the two fingers is the fixed point, so that part of the page grows and shrinks
+  // under the fingers — the way pinch zoom behaves everywhere else — instead of the page
+  // scaling about its own middle and sliding away from where the reader is looking.
   function beginReaderPinch(event) {
     const [first, second] = event.touches;
     readerTouchStartRef.current = null;
     window.clearTimeout(dictionaryLongPressTimerRef.current);
-    let anchorY = null;
+    const midX = (first.clientX + second.clientX) / 2;
+    const midY = (first.clientY + second.clientY) / 2;
+    let focus = null;
     const viewer = readerPdfViewerRef.current;
     const stage = viewer?.querySelector('.reader-pdf-stage');
     const frame = stage?.querySelector('.reader-pdf-page-frame');
@@ -3707,16 +3713,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       const frameRect = frame.getBoundingClientRect();
       if (frameRect.width > 0 && frameRect.height > 0) {
         const clamp = value => Math.min(1, Math.max(0, value));
-        const anchorX = clamp((stageRect.left + stageRect.width / 2 - frameRect.left) / frameRect.width);
-        anchorY = clamp((stageRect.top + stageRect.height / 2 - frameRect.top) / frameRect.height);
-        viewer.style.setProperty('--reader-pinch-origin', `${(anchorX * 100).toFixed(4)}% ${(anchorY * 100).toFixed(4)}%`);
+        const focusX = clamp((midX - frameRect.left) / frameRect.width);
+        const focusY = clamp((midY - frameRect.top) / frameRect.height);
+        // Where the pinched point sits inside the visible reader, so the fresh render can be
+        // scrolled to put the very same point back under the same spot when the fingers lift.
+        focus = { x: focusX, y: focusY, offsetX: midX - stageRect.left, offsetY: midY - stageRect.top };
+        viewer.style.setProperty('--reader-pinch-origin', `${(focusX * 100).toFixed(4)}% ${(focusY * 100).toFixed(4)}%`);
       }
     }
     readerPinchRef.current = {
       startDistance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY),
       startZoom: pdfZoom,
       zoom: pdfZoom,
-      anchorY
+      focus
     };
   }
 
@@ -3779,13 +3788,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       ignoreReaderClickUntilRef.current = Date.now() + 500;
       const zoom = Math.round(pinch.zoom * 10) / 10;
       if (zoom !== pdfZoom) {
-        // The stretch was anchored on the page point under the middle of the reader, so the
-        // fresh render is asked to put that same point back under the middle; without it the
-        // page would snap to a different part of itself as the real canvas replaces the preview.
-        if (pdfViewMemoryRef.current) pdfViewMemoryRef.current.vcenter = pinch.anchorY;
+        // The stretch was anchored on the page point between the fingers, so the fresh render
+        // is told to scroll that same point back under the same spot on screen; without it the
+        // page would jump to a different part of itself as the real canvas replaces the preview.
+        if (pdfViewMemoryRef.current) pdfViewMemoryRef.current.focus = pinch.focus;
         setPdfZoom(zoom);
       } else if (pdfViewMemoryRef.current) {
-        pdfViewMemoryRef.current.vcenter = null;
+        pdfViewMemoryRef.current.focus = null;
       }
       return;
     }
