@@ -38,6 +38,7 @@ const RESEARCH_DATE_RANGES = [
   { id: '720', label: '1 Month' }
 ];
 const RESEARCH_SUBJECT_ITEMS = SUBJECTS.map(item => ({ id: item.id, name: item.label }));
+const ALL_RESEARCH_SUBJECT_IDS = SUBJECTS.map(item => item.id);
 
 function readResearchCache() {
   try {
@@ -67,20 +68,24 @@ function readResearchView() {
     const sources = Array.isArray(value?.sources)
       ? value.sources.filter(id => RESEARCH_SOURCES.some(source => source.id === id))
       : [];
+    const visibleSubjects = Array.isArray(value?.visibleSubjects)
+      ? value.visibleSubjects.filter(id => SUBJECTS.some(item => item.id === id))
+      : [];
     return {
       subject: SUBJECTS.some(item => item.id === value?.subject) ? value.subject : 'all',
       query: typeof value?.query === 'string' ? value.query.slice(0, 180) : '',
       sources: sources.length ? sources : ALL_RESEARCH_SOURCE_IDS.slice(),
+      visibleSubjects: visibleSubjects.length ? visibleSubjects : ALL_RESEARCH_SUBJECT_IDS.slice(),
       range: RESEARCH_DATE_RANGES.some(item => item.id === value?.range) ? value.range : 'latest'
     };
   } catch {
-    return { subject: 'all', query: '', sources: ALL_RESEARCH_SOURCE_IDS.slice(), range: 'latest' };
+    return { subject: 'all', query: '', sources: ALL_RESEARCH_SOURCE_IDS.slice(), visibleSubjects: ALL_RESEARCH_SUBJECT_IDS.slice(), range: 'latest' };
   }
 }
 
-function writeResearchView(subject, query, sources, range) {
+function writeResearchView(subject, query, sources, visibleSubjects, range) {
   try {
-    window.localStorage.setItem(RESEARCH_VIEW_KEY, JSON.stringify({ subject, query, sources, range }));
+    window.localStorage.setItem(RESEARCH_VIEW_KEY, JSON.stringify({ subject, query, sources, visibleSubjects, range }));
   } catch {
     // Keep the research view usable when browser storage is unavailable.
   }
@@ -286,10 +291,11 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   const [draftQuery, setDraftQuery] = useState(initialView.current.query);
   const [query, setQuery] = useState(initialView.current.query);
   const [enabledSources, setEnabledSources] = useState(() => initialView.current.sources);
+  const [visibleSubjects, setVisibleSubjects] = useState(() => initialView.current.visibleSubjects);
   const [dateRange, setDateRange] = useState(() => initialView.current.range);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [draftSources, setDraftSources] = useState(enabledSources);
-  const [draftSubject, setDraftSubject] = useState(() => [subject]);
+  const [draftVisibleSubjects, setDraftVisibleSubjects] = useState(visibleSubjects);
   const [draftRange, setDraftRange] = useState(dateRange);
   const [papersBySubject, setPapersBySubject] = useState(() => Object.fromEntries(Object.entries(cachedEntries).map(([key, value]) => [key, value?.papers || []])));
   const [unavailableBySubject, setUnavailableBySubject] = useState(() => Object.fromEntries(Object.entries(cachedEntries).map(([key, value]) => [key, value?.unavailable || []])));
@@ -322,8 +328,14 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   }, [searchOpen]);
 
   useEffect(() => {
-    if (!libraryMode) writeResearchView(subject, query, enabledSources, dateRange);
-  }, [subject, query, enabledSources, dateRange, libraryMode]);
+    if (!libraryMode) writeResearchView(subject, query, enabledSources, visibleSubjects, dateRange);
+  }, [subject, query, enabledSources, visibleSubjects, dateRange, libraryMode]);
+
+  // The active subject must always be one of the visible tabs — if the filter
+  // hides it, fall back to the first visible subject.
+  useEffect(() => {
+    if (!visibleSubjects.includes(subject)) setSubject(visibleSubjects[0] || 'all');
+  }, [visibleSubjects, subject]);
 
   useEffect(() => {
     if (!enabled || libraryMode || initialRefreshPending.current) {
@@ -468,15 +480,16 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
 
   function openResearchFilters() {
     setDraftSources(enabledSources);
-    setDraftSubject([subject]);
+    setDraftVisibleSubjects(visibleSubjects);
     setDraftRange(dateRange);
     setFiltersOpen(true);
   }
 
   function applyResearchFilters() {
-    if (!draftSources.length) return;
+    if (!draftSources.length || !draftVisibleSubjects.length) return;
     setEnabledSources(draftSources);
-    setSubject(draftSubject[0] || 'all');
+    setVisibleSubjects(draftVisibleSubjects);
+    if (!draftVisibleSubjects.includes(subject)) setSubject(draftVisibleSubjects[0]);
     setDateRange(draftRange);
     setFiltersOpen(false);
   }
@@ -516,7 +529,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
       </form>}
 
       {!libraryMode && <nav className="research-subjects" aria-label="Research subjects">
-        {SUBJECTS.map(item => <button
+        {SUBJECTS.filter(item => visibleSubjects.includes(item.id)).map(item => <button
           className={`research-subject${subject === item.id ? ' is-active' : ''}`}
           key={item.id}
           type="button"
@@ -594,7 +607,7 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
           <button className="filter-dialog-backdrop" type="button" aria-label="Cancel and close filters" onClick={() => setFiltersOpen(false)} />
           <section className="filter-dialog ui" role="dialog" aria-modal="true" aria-labelledby="researchFilterTitle">
             <header className="filter-dialog-header">
-              <div><h2 id="researchFilterTitle">Research filters</h2><p>Choose the repositories to include and the date range.</p></div>
+              <div><h2 id="researchFilterTitle">Research filters</h2><p>Choose the sources, subjects and date range.</p></div>
               <button className="filter-dialog-close" type="button" aria-label="Close filters" onClick={() => setFiltersOpen(false)}>×</button>
             </header>
             <div className="filter-dialog-fields">
@@ -611,19 +624,18 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
                 id="ddResearchSubjects"
                 label="Select Categories"
                 items={RESEARCH_SUBJECT_ITEMS}
-                selected={draftSubject}
-                allText="All research"
-                allSelection={['all']}
-                onChange={ids => setDraftSubject(ids.slice(0, 1))}
-                multiple={false}
+                selected={draftVisibleSubjects}
+                allText="Select All"
+                allSelection={ALL_RESEARCH_SUBJECT_IDS}
+                onChange={setDraftVisibleSubjects}
               />
               <select value={draftRange} aria-label="Date range" onChange={event => setDraftRange(event.target.value)}>
                 {RESEARCH_DATE_RANGES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
               </select>
             </div>
             <div className="filter-dialog-actions">
-              <button className="btn filter-clear" type="button" onClick={() => { setDraftSources(ALL_RESEARCH_SOURCE_IDS.slice()); setDraftSubject(['all']); setDraftRange('latest'); }}>Clear filters</button>
-              <button className="btn primary" type="button" disabled={!draftSources.length} onClick={applyResearchFilters}>Show papers</button>
+              <button className="btn filter-clear" type="button" onClick={() => { setDraftSources(ALL_RESEARCH_SOURCE_IDS.slice()); setDraftVisibleSubjects(ALL_RESEARCH_SUBJECT_IDS.slice()); setDraftRange('latest'); }}>Clear filters</button>
+              <button className="btn primary" type="button" disabled={!draftSources.length || !draftVisibleSubjects.length} onClick={applyResearchFilters}>Show papers</button>
             </div>
           </section>
         </div>,
