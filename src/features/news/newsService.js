@@ -1,3 +1,5 @@
+import { apiUrl } from '../../shared/apiBase.js';
+
 export function createNewsService({ cache, getRange }) {
   const safeUrl = value => /^https?:\/\//i.test(value || '') ? value : '';
   const PROXY_BUILDERS=[
@@ -10,8 +12,8 @@ export function createNewsService({ cache, getRange }) {
 // Paste your Cloudflare Worker URL here, e.g. 'https://news-proxy.yourname.workers.dev/'
 const WORKER_URL='https://sparkling-glade-bb6d.webmiscuser.workers.dev/';
 if(WORKER_URL)PROXY_BUILDERS.unshift(feed=>WORKER_URL+(WORKER_URL.includes('?')?'':'?')+'url='+encodeURIComponent(feed));
-// Vercel serves this same-origin endpoint without browser CORS restrictions.
-if(typeof window!=='undefined')PROXY_BUILDERS.unshift(feed=>'/api/news-feed?url='+encodeURIComponent(feed));
+// Our own Vercel endpoint: same-origin on the web, absolute inside the native app.
+if(typeof window!=='undefined')PROXY_BUILDERS.unshift(feed=>apiUrl('/api/news-feed?url='+encodeURIComponent(feed)));
 const DIRECT_TIMEOUT_MS=4000, PROXY_TIMEOUT_MS=9000, STAGGER_MS=600, MAX_FEEDS_TRIED=2;
 const CACHE_TTL=10*60*1000, HISTORY_TTL=7*24*60*60*1000;
 

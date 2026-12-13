@@ -14,6 +14,8 @@ const CLEAN_SYSTEM_PROMPT = [
   'Return only the corrected page text.'
 ].join(' ');
 
+import { withCors } from '../cors.mjs';
+
 const json = (status, body) => new Response(JSON.stringify(body), {
   status,
   headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
@@ -105,4 +107,4 @@ async function handle(request) {
   return json(502, { error: 'Could not reach Gemini. Check the deployment network and try again.' });
 }
 
-export default { fetch: handle };
+export default { fetch: withCors(handle) };

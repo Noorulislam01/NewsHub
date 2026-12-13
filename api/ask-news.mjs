@@ -3,6 +3,8 @@ const MAX_QUESTION_LENGTH = 500;
 const MAX_EXCERPT_LENGTH = 1200;
 const MAX_ANSWER_TOKENS = 1000;
 
+import { withCors, allowedOrigin } from '../cors.mjs';
+
 const json = (status, body) => new Response(JSON.stringify(body), {
   status,
   headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
@@ -263,8 +265,8 @@ export async function handleAskNews(request) {
   if (request.method === 'GET') return json(200, { ok: true, service: 'ask-news' });
   if (request.method !== 'POST') return json(405, { error: 'Use POST.' });
 
-  const allowedOrigin = process.env.ALLOWED_ORIGIN;
-  if (allowedOrigin && request.headers.get('origin') !== allowedOrigin) {
+  const configuredOrigin = process.env.ALLOWED_ORIGIN;
+  if (configuredOrigin && !allowedOrigin(request.headers.get('origin') || '', configuredOrigin)) {
     return json(403, { error: 'Origin not allowed.' });
   }
 
@@ -300,4 +302,4 @@ export async function handleAskNews(request) {
   }
 }
 
-export default { fetch: handleAskNews };
+export default { fetch: withCors(handleAskNews) };

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { supabase } from '../../shared/supabase/client.js';
+import { apiUrl } from '../../shared/apiBase.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -317,7 +318,7 @@ const DICTIONARY_SOURCES = [
     // CORS headers, so the lookup runs through our own /api/hinkhoj proxy. Each sense comes
     // back with its part of speech and is grouped here into a single "Hindi" line.
     async lookup(word, signal) {
-      const response = await fetch(`/api/hinkhoj?word=${encodeURIComponent(word)}`, { signal });
+      const response = await fetch(apiUrl(`/api/hinkhoj?word=${encodeURIComponent(word)}`), { signal });
       if (!response.ok) return null;
       const data = await response.json().catch(() => null);
       const meanings = Array.isArray(data?.meanings) ? data.meanings : [];
@@ -596,7 +597,7 @@ async function cleanUpPageText(text) {
   const cached = readerCleanCache.get(raw);
   if (cached !== undefined) return cached;
   const { data: { session } } = await supabase.auth.getSession();
-  const response = await fetch('/api/reader-clean', {
+  const response = await fetch(apiUrl('/api/reader-clean'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
     body: JSON.stringify({ text: raw })
@@ -1540,7 +1541,7 @@ function BookCoverThumbnail({ book, resolveUrl }) {
   </span>;
 }
 
-export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange, embedded = false, onBookCountChange }) {
+export default function BooksPage({ hidden = false, authUser, authLoading = false, onRequireLogin, onReaderOpenChange, embedded = false, onBookCountChange, incomingPdf = null }) {
   const [books, setBooks] = useState([]);
   const [folders, setFolders] = useState([]);
   const [pinnedFolderIds, setPinnedFolderIds] = useState([]);
@@ -2448,7 +2449,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   // Writes (or clears, when nextPage is null) the book's single bookmark in the account.
   const saveBookmark = useCallback(async (book, nextPage) => {
-    if (!supabase || !authUser || !book) return false;
+    if (!supabase || !authUser || !book?.id) return false;
     setBookmarkSaving(true);
     setError('');
     const { data, error: updateError } = await supabase.from('user_books').update({ bookmark_page: nextPage }).eq('id', book.id).select('id,bookmark_page').single();
@@ -2550,7 +2551,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   const saveHighlight = useCallback(async (range, surface, color, page) => {
     const book = documentHandle?.book;
-    if (!supabase || !authUser || !book || !range || !surface || range.collapsed) return;
+    if (!supabase || !authUser || !book?.id || !range || !surface || range.collapsed) return;
     const anchor = highlightAnchorFromRange(surface, range);
     if (!anchor) { showHighlightToast('Could not read that selection.'); return; }
     if (anchor.tooLong) { showHighlightToast('That selection is too long to highlight.'); return; }
@@ -2853,6 +2854,47 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     } finally { setBusy(false); }
   }
 
+  // Opens a PDF Android handed the app from its "Open with" chooser. It comes from
+  // outside the bookshelf, so it is read straight from the shared file and is never
+  // saved to the library — highlights, bookmarks and progress do not apply to it.
+  async function openIncomingPdf(doc) {
+    setBusy(true);
+    setError('');
+    setReaderAssistantError('');
+    setReaderConversation([]);
+    setQuestion('');
+    setReaderChromeVisible(true);
+    setReaderControlsOpen(false);
+    setReaderControlsInteracted(false);
+    setDocumentHandle(null);
+    setPageText('');
+    resetHighlightState();
+    const title = readableBookTitle(doc.name) || 'Shared document';
+    setOpeningBook({ id: doc.id, title, openingPage: 1 });
+    onReaderOpenChange?.(true);
+    try {
+      pdfRef.current?.destroy?.();
+      pdfRef.current = null;
+      const pdf = await pdfjs.getDocument({ url: doc.src, disableStream: true, disableAutoFetch: true }).promise;
+      pdfRef.current = pdf;
+      activeBookIdRef.current = '';
+      setDocumentHandle({ pdf, book: { id: '', title, incoming: true } });
+      setSelectedId('');
+      setReaderMode('pdf');
+      await readPage(pdf, 1);
+    } catch (openError) {
+      setError(friendlyError(openError));
+      setOpeningBook(null);
+      onReaderOpenChange?.(false);
+    } finally { setBusy(false); }
+  }
+
+  useEffect(() => {
+    if (!incomingPdf?.src) return;
+    openIncomingPdf(incomingPdf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingPdf?.id]);
+
   useEffect(() => {
     if (!authUser?.id || !documentHandle?.book?.id) return;
     saveReaderProgress(authUser.id, documentHandle.book.id, pageNumber, readerMode, true);
@@ -3089,7 +3131,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setAssistantBusy(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      const response = await fetch('/api/reader-assistant', {
+      const response = await fetch(apiUrl('/api/reader-assistant'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
         body: JSON.stringify({ title: documentHandle?.book.title, page: pageNumber, pageText: toPlainPageText(pageText), question: currentQuestion, history })
@@ -3624,8 +3666,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               <button className="reader-back-button" type="button" onClick={closeBookReader} aria-label="Back to My Books" title="Back to My Books"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg><span>My Books</span></button>
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
               <div className="reader-document-actions">
+                {!documentHandle.book.incoming && <>
                 <button className={`reader-bookmark-toggle reader-highlight-toggle${highlightMode ? ' is-active' : ''}`} type="button" aria-pressed={highlightMode} aria-label="Highlight text" title="Highlight text" onClick={toggleHighlightMode}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button>
                 <button className={`reader-bookmark-toggle${isOnBookmarkedPage ? ' is-active' : ''}`} type="button" aria-pressed={isOnBookmarkedPage} aria-label={isOnBookmarkedPage ? `Remove bookmark on page ${pageNumber}` : `Bookmark page ${pageNumber}`} title={isOnBookmarkedPage ? 'Remove bookmark' : bookmarkedPage ? `Move bookmark to page ${pageNumber}` : 'Bookmark this page'} disabled={bookmarkSaving} onClick={toggleBookmark}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4V5a1 1 0 0 1 1-1Z"/></svg></button>
+                </>}
                 <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
               </div>
             </header>

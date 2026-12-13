@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { articleKey, storage } from '../../../shared/storage.js';
+import { apiUrl } from '../../../shared/apiBase.js';
 
-const SUMMARY_ENDPOINT = '/api/summarize';
+const SUMMARY_ENDPOINT = apiUrl('/api/summarize');
 
 function summaryCacheKey(article) {
   const key = articleKey(article);

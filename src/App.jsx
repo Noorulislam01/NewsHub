@@ -18,6 +18,7 @@ import { useNewsFeed } from './features/news/useNewsFeed.js';
 import AuthDialog from './features/auth/components/AuthDialog.jsx';
 import { useAuth } from './features/auth/AuthProvider.jsx';
 import { readSharedArticle } from './shared/sharedArticle.js';
+import { subscribeToIncomingPdf } from './shared/incomingPdf.js';
 
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
 const ACTIVE_TAB_STORAGE_KEY = 'onh_active_tab';
@@ -45,6 +46,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(readActiveTab);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [bookReaderOpen, setBookReaderOpen] = useState(false);
+  const [incomingPdf, setIncomingPdf] = useState(null);
   const startupRefreshPolicy = useRef(null);
   if (startupRefreshPolicy.current === null) {
     const navigationType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type;
@@ -198,6 +200,13 @@ export default function App() {
       // Keep navigation usable when browser storage is unavailable.
     }
   }, [activeTab]);
+
+  // A PDF opened from the phone's file manager arrives as a native event; switch to the
+  // Books tab so the reader in BooksPage is visible when the document opens.
+  useEffect(() => subscribeToIncomingPdf(pdf => {
+    setIncomingPdf({ id: `${Date.now()}-${pdf.name}`, ...pdf });
+    setActiveTab('books');
+  }), []);
 
   useEffect(() => {
     document.body.classList.toggle('filters-open', filtersOpen);
@@ -542,6 +551,7 @@ export default function App() {
           onBookCountChange={setLibraryBookCount}
           onRequireLogin={requireLogin}
           onReaderOpenChange={setBookReaderOpen}
+          incomingPdf={incomingPdf}
         />
         <AskNewsPage hidden={activeTab !== 'ask'} authUser={auth.user} chats={chats.savedChats} chatsLoading={chats.loading} onOpenChat={openChat} onRequireLogin={requireLogin} onNewChat={startNewChat}>
           <BriefingAsk key={activeChat?.id || `new-chat-${chatSession}`} groups={askStoryGroup ? [askStoryGroup] : feed.groups} storyGroup={askStoryGroup} pageMode canAsk={Boolean(auth.user)} onRequireLogin={requireLogin} savedChat={activeChat} onSaveChat={chats.saveChat} onOpenSource={openChatSource} onNewChat={startNewChat} onClearStoryGroup={clearAskStoryGroup} />

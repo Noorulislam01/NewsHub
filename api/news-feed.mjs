@@ -1,3 +1,5 @@
+import { withCors, allowedOrigin } from '../cors.mjs';
+
 // Same-origin RSS fetcher for Vercel. This avoids relying on public CORS relays.
 const ALLOWED_HOSTS = [
   'hindustantimes.com', 'thehindu.com', 'indianexpress.com', 'indiatimes.com',
@@ -66,11 +68,12 @@ async function fetchFeed(target) {
   return response('upstream request failed', 502);
 }
 
-export default {
+const handler = {
   async fetch(req) {
     if (req.method !== 'GET') return response('method not allowed', 405);
-    const origin = req.headers.get('origin');
-    if (origin && origin !== new URL(req.url).origin) return response('origin not allowed', 403);
+    const origin = req.headers.get('origin') || '';
+    const isSameOrigin = !origin || origin === new URL(req.url).origin;
+    if (!isSameOrigin && !allowedOrigin(origin)) return response('origin not allowed', 403);
 
     let target;
     try {
@@ -91,3 +94,5 @@ export default {
     }
   }
 };
+
+export default { fetch: withCors(handler.fetch) };

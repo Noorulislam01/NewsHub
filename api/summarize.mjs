@@ -7,6 +7,8 @@ const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-f
 const CLAUDE_MODEL = 'claude-haiku-5-5';
 const MAX_ARTICLE_CHARS = 9000; // shorter input = fewer tokens per minute used
 
+import { withCors, allowedOrigin } from '../cors.mjs';
+
 const json = (code, body) => new Response(JSON.stringify(body), {
   status: code,
   headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
@@ -241,7 +243,7 @@ export async function handleSummarize(req) {
   const allowed = process.env.ALLOWED_ORIGIN;
   if (allowed) {
     const origin = req.headers.get('origin') || '';
-    if (origin !== allowed) return json(403, { error: 'Origin not allowed.' });
+    if (!allowedOrigin(origin, allowed)) return json(403, { error: 'Origin not allowed.' });
   }
 
   const providers = buildProviders();
@@ -344,4 +346,4 @@ export async function handleSummarize(req) {
 }
 
 // Vercel's Web Handler format also keeps this implementation usable by Netlify.
-export default { fetch: handleSummarize };
+export default { fetch: withCors(handleSummarize) };

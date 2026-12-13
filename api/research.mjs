@@ -1,3 +1,5 @@
+import { withCors } from '../cors.mjs';
+
 const SOURCE_TIMEOUT_MS = 12_000;
 
 function getResearchDateWindow() {
@@ -237,7 +239,7 @@ function dedupe(papers) {
   }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 }
 
-export default {
+const handler = {
   async fetch(request) {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
     const params = new URL(request.url).searchParams;
@@ -277,3 +279,5 @@ export default {
     }
   }
 };
+
+export default { fetch: withCors(handler.fetch) };

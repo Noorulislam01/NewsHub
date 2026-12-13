@@ -7,6 +7,8 @@
 
 const WORD_PATTERN = /^[a-zA-Z][a-zA-Z' -]{0,58}$/;
 
+import { withCors, allowedOrigin } from '../cors.mjs';
+
 const json = (code, body) => new Response(JSON.stringify(body), {
   status: code,
   headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' }
@@ -69,7 +71,7 @@ export async function handleHinkhoj(req) {
   const allowed = process.env.ALLOWED_ORIGIN;
   if (allowed) {
     const origin = req.headers.get('origin') || '';
-    if (origin && origin !== allowed) return json(403, { error: 'Origin not allowed.' });
+    if (origin && !allowedOrigin(origin, allowed)) return json(403, { error: 'Origin not allowed.' });
   }
 
   const word = new URL(req.url, 'http://localhost').searchParams.get('word')?.trim() || '';
@@ -82,4 +84,4 @@ export async function handleHinkhoj(req) {
 }
 
 // Vercel's Web Handler format also keeps this implementation usable by Netlify.
-export default { fetch: handleHinkhoj };
+export default { fetch: withCors(handleHinkhoj) };

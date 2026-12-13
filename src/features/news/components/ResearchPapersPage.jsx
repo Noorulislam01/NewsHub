@@ -5,6 +5,7 @@ import { ArticleMenu, SaveArticleButton } from './NewsCard.jsx';
 import RefreshButton from '../../../components/RefreshButton.jsx';
 import { createSharedArticleUrl } from '../../../shared/sharedArticle.js';
 import { articleKey } from '../../../shared/storage.js';
+import { apiUrl } from '../../../shared/apiBase.js';
 
 const SUBJECTS = [
   { id: 'all', label: 'All research' },
@@ -71,7 +72,7 @@ async function fetchResearchPapers(category, query, signal, forceRefresh = false
   const params = new URLSearchParams({ category, limit: '30' });
   if (query) params.set('q', query);
   if (forceRefresh) params.set('refresh', '1');
-  const response = await fetch(`/api/research?${params}`, { signal });
+  const response = await fetch(apiUrl(`/api/research?${params}`), { signal });
   let payload = {};
   try { payload = await response.json(); } catch {}
   if (!response.ok) throw new Error(payload.error || 'Could not load research papers.');

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../../shared/supabase/client.js';
+import { apiUrl } from '../../../shared/apiBase.js';
 
 const QUERY_STOP_WORDS = new Set('about after all and are can did does for from have how into its main news of on tell that the their them these this today was were what when where which who why with'.split(' '));
 
@@ -192,7 +193,7 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
   useEffect(() => {
     if (researchCache.current.expiresAt > Date.now()) return undefined;
     let cancelled = false;
-    fetch('/api/research?category=all&limit=30')
+    fetch(apiUrl('/api/research?category=all&limit=30'))
       .then(response => (response.ok ? response.json() : null))
       .then(payload => {
         if (!cancelled && Array.isArray(payload?.papers) && payload.papers.length) {
@@ -306,7 +307,7 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
         researchPapers = researchCache.current.papers;
       } else {
         try {
-          const researchResponse = await fetch('/api/research?category=all&limit=30', { signal: controller.signal });
+          const researchResponse = await fetch(apiUrl('/api/research?category=all&limit=30'), { signal: controller.signal });
           if (researchResponse.ok) {
             const researchPayload = await researchResponse.json();
             researchPapers = Array.isArray(researchPayload.papers) ? researchPayload.papers : [];
@@ -322,7 +323,7 @@ export default function BriefingAsk({ groups, canAsk, onRequireLogin, savedChat,
       const scopedGroups = effectiveCategory === 'all' ? groups : groups.filter(group =>
         [group?.main, ...(group?.others || [])].some(article => inCategory(article?.cats, effectiveCategory)));
       const scopedPapers = effectiveCategory === 'all' ? researchPapers : researchPapers.filter(paper => inCategory(paper?.categories, effectiveCategory));
-      const response = await fetch('/api/ask-news', {
+      const response = await fetch(apiUrl('/api/ask-news'), {
         method: 'POST',
         signal: controller.signal,
         headers: {
