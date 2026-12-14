@@ -6,6 +6,7 @@ const TAB_ICONS = {
   ask: <><path d="M5 5.75A2.75 2.75 0 0 1 7.75 3h8.5A2.75 2.75 0 0 1 19 5.75v7.5A2.75 2.75 0 0 1 16.25 16H10l-5 4v-6.5A2.75 2.75 0 0 1 5 13V5.75Z" /><path d="M8 8h8M8 11.5h5" /></>,
   research: <><path d="M9 3h6M10 3v6.2l-4.4 7.1A3.1 3.1 0 0 0 8.2 21h7.6a3.1 3.1 0 0 0 2.6-4.7L14 9.2V3" /><path d="M8.3 15h7.4M10 12h4" /></>,
   books: <><path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v17H7a2.5 2.5 0 0 1-2.5-2.5v-12Z"/><path d="M4.5 6A2.5 2.5 0 0 1 7 3.5h1v16H7a2.5 2.5 0 0 1-2.5-2.5M11 7h5m-5 3.5h5m-5 3.5h4"/></>,
+  ai: <><path d="M9.5 7 11.2 11.3 15.5 13 11.2 14.7 9.5 19 7.8 14.7 3.5 13 7.8 11.3Z" /><path d="M18 3l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9Z" /></>,
 };
 
 function Icon({ name }) {
@@ -31,7 +32,7 @@ function writeSeenSavedCount(userId, count) {
   }
 }
 
-export default function BottomNavigation({ activeTab, savedCount, authUser, savedCountReady, onTabChange }) {
+export default function BottomNavigation({ activeTab, newsView = 'news', savedCount, authUser, savedCountReady, onTabChange }) {
   const currentUserId = authUser?.id || null;
   const userIdRef = useRef(currentUserId);
   const [seenSavedCount, setSeenSavedCount] = useState(() => readSeenSavedCount(currentUserId));
@@ -60,18 +61,23 @@ export default function BottomNavigation({ activeTab, savedCount, authUser, save
     <nav className="bottom-navigation-shell ui" aria-label="Main navigation">
       <div className="bottom-navigation">
         {[
-          ['home', 'News'], ['research', 'Research'], ['ask', 'Ask Me'], ['library', 'Library'], ['books', 'My Books']
-        ].map(([tab, label]) => <button
-          className={`bottom-tab${activeTab === tab ? ' is-active' : ''}`}
-          type="button"
-          key={tab}
-          aria-current={activeTab === tab ? 'page' : undefined}
-          onClick={() => onTabChange(tab)}
-        >
-          <Icon name={tab} />
-          <span>{label}</span>
-          {tab === 'library' && unseenSavedCount > 0 && activeTab !== 'library' && <small>{unseenSavedCount}</small>}
-        </button>)}
+          ['ask', 'Ask Me'], ['research', 'Research'], ['home', 'News'], ['books', 'My Books'], ['library', 'Library']
+        ].map(([tab, label]) => {
+          const isNewsTab = tab === 'home';
+          const aiView = isNewsTab && newsView === 'ai';
+          return <button
+            className={`bottom-tab${activeTab === tab ? ' is-active' : ''}${isNewsTab ? ' is-news' : ''}`}
+            type="button"
+            key={tab}
+            aria-current={activeTab === tab ? 'page' : undefined}
+            aria-label={tab === 'home' ? (aiView ? 'AI News. Double-tap to return to News.' : 'News. Double-tap to open AI news.') : undefined}
+            onClick={() => onTabChange(tab)}
+          >
+            <Icon name={aiView ? 'ai' : tab} />
+            <span>{aiView ? 'AI News' : label}</span>
+            {tab === 'library' && unseenSavedCount > 0 && activeTab !== 'library' && <small>{unseenSavedCount}</small>}
+          </button>;
+        })}
       </div>
     </nav>
   );

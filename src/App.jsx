@@ -8,9 +8,10 @@ import RefreshButton from './components/RefreshButton.jsx';
 import ToolsPage from './components/ToolsPage.jsx';
 import AskNewsPage from './features/news/components/AskNewsPage.jsx';
 import ResearchPapersPage from './features/news/components/ResearchPapersPage.jsx';
+import AiNewsPage from './features/news/components/AiNewsPage.jsx';
 import BooksPage from './features/books/BooksPage.jsx';
 import { loadPreferences, savePreferences } from './features/preferences/preferences.js';
-import { CATEGORIES, DEFAULT_PAPERS, SOURCES } from './features/news/newsSources.js';
+import { CATEGORIES, DEFAULT_PAPERS, GENERAL_SOURCES } from './features/news/newsSources.js';
 import { useSavedArticles } from './features/library/useSavedArticles.js';
 import { useReadArticles } from './features/library/useReadArticles.js';
 import { useSavedChats } from './features/library/useSavedChats.js';
@@ -24,6 +25,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
 const ACTIVE_TAB_STORAGE_KEY = 'onh_active_tab';
+const NEWS_VIEW_STORAGE_KEY = 'onh_news_view';
 const VALID_APP_TABS = new Set(['home', 'research', 'books', 'ask', 'library']);
 
 function readActiveTab() {
@@ -33,6 +35,17 @@ function readActiveTab() {
     return VALID_APP_TABS.has(storedTab) ? storedTab : 'home';
   } catch {
     return 'home';
+  }
+}
+
+// The News tab shows either the main feed ('news') or the AI feed ('ai'). This is kept
+// separate from the active tab so the choice survives switching to another section, and
+// it lives in session storage so a fresh app start always begins on News.
+function readNewsView() {
+  try {
+    return window.sessionStorage.getItem(NEWS_VIEW_STORAGE_KEY) === 'ai' ? 'ai' : 'news';
+  } catch {
+    return 'news';
   }
 }
 
@@ -96,12 +109,15 @@ export default function App() {
   const [activeChat, setActiveChat] = useState(null);
   const [askStoryGroup, setAskStoryGroup] = useState(null);
   const [sharedArticle, setSharedArticle] = useState(readSharedArticle);
+  const [newsView, setNewsView] = useState(() => (sharedArticle ? 'news' : readNewsView()));
   const [chatSession, setChatSession] = useState(0);
   const installPrompt = useRef(null);
   const initialNewsRefreshStarted = useRef(false);
   const categoryNavRef = useRef(null);
   const newsSearchInputRef = useRef(null);
   const categoryNavRestored = useRef(false);
+  // Distinguishes a single tap on the News tab (open News) from a double tap (toggle AI).
+  const newsTabTapTimer = useRef(null);
   const homeScrollPosition = useRef(0);
   const restoreHomeScroll = useRef(false);
   const researchScrollPosition = useRef(0);
@@ -236,6 +252,18 @@ export default function App() {
       // Keep navigation usable when browser storage is unavailable.
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(NEWS_VIEW_STORAGE_KEY, newsView);
+    } catch {
+      // Keep the view usable when browser storage is unavailable.
+    }
+  }, [newsView]);
+
+  useEffect(() => () => {
+    if (newsTabTapTimer.current) window.clearTimeout(newsTabTapTimer.current);
+  }, []);
 
   // A PDF opened from the phone's file manager arrives as a native event; switch to the
   // Books tab so the reader in BooksPage is visible when the document opens.
@@ -381,6 +409,31 @@ export default function App() {
     if (action !== 'home') window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  // The News tab keeps the News feed as its default view. A single tap opens News,
+  // while a quick double tap flips to the AI feed (and a double tap again flips back).
+  // The first tap is held briefly so it can be cancelled once a second tap arrives.
+  function handleNewsTab() {
+    if (newsTabTapTimer.current) {
+      window.clearTimeout(newsTabTapTimer.current);
+      newsTabTapTimer.current = null;
+      toggleNewsView();
+      return;
+    }
+    newsTabTapTimer.current = window.setTimeout(() => {
+      newsTabTapTimer.current = null;
+      navigate('home');
+    }, 260);
+  }
+
+  function toggleNewsView() {
+    setSourceNavigation(null);
+    setFiltersOpen(false);
+    feed.setShowingSaved(false);
+    setActiveTab('home');
+    setNewsView(current => (current === 'ai' ? 'news' : 'ai'));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function changeTheme(nextTheme) {
     document.documentElement.dataset.theme = nextTheme;
     setPreferences(current => ({ ...current, theme: nextTheme }));
@@ -462,6 +515,7 @@ export default function App() {
     }
     const cardUrl = matchingGroup.main.link;
     setActiveTab('home');
+    setNewsView('news');
     setFiltersOpen(false);
     feed.setShowingSaved(false);
     setSourceNavigation({ id: `${Date.now()}-${url}`, url: cardUrl });
@@ -499,7 +553,7 @@ export default function App() {
         onThemeChange={changeTheme}
         accountOpen={accountMenuOpen}
         onAccountToggle={() => setAccountMenuOpen(open => !open)}
-        autoHide={(activeTab === 'home' || activeTab === 'research') && !filtersOpen && !readerIsVisible && !accountMenuOpen}
+        autoHide={(activeTab === 'home' || activeTab === 'research') && !(activeTab === 'home' && newsView === 'ai') && !filtersOpen && !readerIsVisible && !accountMenuOpen}
       />}
       <div className={`account-drawer-layer${accountMenuOpen ? ' is-open' : ''}`} aria-hidden={!accountMenuOpen}>
         <button className="account-drawer-backdrop" type="button" aria-label="Close account menu" tabIndex={accountMenuOpen ? 0 : -1} onClick={() => setAccountMenuOpen(false)} />
@@ -510,7 +564,7 @@ export default function App() {
       <FilterPanel
         open={filtersOpen}
         preferences={draftPreferences}
-        newspapers={SOURCES}
+        newspapers={GENERAL_SOURCES}
         categories={CATEGORIES}
         onChange={changePreferences}
         onShow={applyFilters}
@@ -518,7 +572,7 @@ export default function App() {
         onCancel={cancelFilters}
       />
       <main id="contentMain" className={`${activeTab === 'ask' ? 'ask-tab-mode' : ''}${readerIsVisible ? ' book-reader-open' : ''}`}>
-        {activeTab === 'home' && <div className="stats ui">
+        {activeTab === 'home' && newsView === 'news' && <div className="stats ui">
           <span>Articles: <b>{feed.groups.length}</b></span>
           <span>Newspapers selected: <b>{preferences.papers.length}</b></span>
           <span>Feeds loaded: <b>{feed.feedStatus.loaded}</b></span>
@@ -526,7 +580,7 @@ export default function App() {
         </div>}
         {activeTab === 'library' && !readerIsVisible && <>
           <div className="library-heading-group ui">
-            <h1 id="librarySectionTitle" className="library-heading">{librarySection === 'books' ? 'My Books' : librarySection === 'research' ? 'Saved Research' : 'Saved News'}</h1>
+            <h1 id="librarySectionTitle" className="library-heading">{librarySection === 'books' ? 'Saved Books' : librarySection === 'research' ? 'Saved Research' : 'Saved News'}</h1>
             <p>{librarySection === 'books' ? 'PDFs saved to your Library.' : librarySection === 'research' ? 'Research papers saved to your Library.' : 'News articles saved to your Library.'}</p>
           </div>
           <nav className="library-section-tabs ui" aria-label="Library sections">
@@ -544,7 +598,7 @@ export default function App() {
           </button>
           </nav>
         </>}
-        <div className="category-bar ui" hidden={activeTab !== 'home' || feed.showingSaved || Boolean(sharedArticle)}>
+        <div className="category-bar ui" hidden={activeTab !== 'home' || newsView === 'ai' || feed.showingSaved || Boolean(sharedArticle)}>
           <nav className="category-nav" aria-label="News views and categories" ref={categoryNavRef}>
             {feed.categoryNav.map(button => (
               <button
@@ -573,13 +627,13 @@ export default function App() {
             </button>
           </nav>
         </div>
-        {(activeTab === 'home' || (activeTab === 'library' && !readerIsVisible)) && <div className="notes ui" id="notes" aria-live="polite">
+        {((activeTab === 'home' && newsView === 'news') || (activeTab === 'library' && !readerIsVisible)) && <div className="notes ui" id="notes" aria-live="polite">
           {library.error && <div className="note" role="alert">{library.error}</div>}
           {activeTab === 'home' && chats.error && <div className="note" role="alert">{chats.error}</div>}
           {activeTab === 'home' && feed.loadingMessage && <div className="note info">{feed.loadingMessage}</div>}
           {activeTab === 'home' && feed.notes.map(note => <div className={`note${note.info ? ' info' : ''}`} key={note.id}>{note.message}</div>)}
         </div>}
-        <div className={`grid${sharedArticle ? ' shared-article-grid' : ''}`} id="grid" hidden={activeTab !== 'home' && (activeTab !== 'library' || librarySection !== 'news')}>
+        <div className={`grid${sharedArticle ? ' shared-article-grid' : ''}`} id="grid" hidden={(activeTab !== 'home' && (activeTab !== 'library' || librarySection !== 'news')) || (activeTab === 'home' && newsView === 'ai' && !sharedArticle)}>
           <NewsGrid
             groups={sharedArticle ? [{ main: sharedArticle, others: [] }] : (activeTab === 'library' ? (library.loading ? [] : savedNewsGroups) : feed.groups)}
             showingSaved={activeTab === 'library'}
@@ -641,8 +695,17 @@ export default function App() {
           onToggleRead={readLibrary.toggleReadArticle}
           onRequireLogin={requireLogin}
         />
+        <AiNewsPage
+          hidden={!(activeTab === 'home' && newsView === 'ai' && !sharedArticle)}
+          savedArticles={savedArticles}
+          readKeys={readLibrary.readKeys}
+          canSave={Boolean(auth.user)}
+          onSave={library.saveArticle}
+          onToggleRead={readLibrary.toggleReadArticle}
+          onRequireLogin={requireLogin}
+        />
       </main>
-      {activeTab === 'home' && !filtersOpen && !feed.showingSaved && !sharedArticle && <form className={`research-search home-news-search${newsSearchOpen ? ' is-open' : ''}`} role="search" onSubmit={event => {
+      {activeTab === 'home' && newsView === 'news' && !filtersOpen && !feed.showingSaved && !sharedArticle && <form className={`research-search home-news-search${newsSearchOpen ? ' is-open' : ''}`} role="search" onSubmit={event => {
         event.preventDefault();
         if (!newsSearchOpen) return;
         setNewsSearch(newsSearchDraft.trim());
@@ -666,11 +729,12 @@ export default function App() {
       </form>}
       {!readerIsVisible && <BottomNavigation
         activeTab={activeTab}
+        newsView={newsView}
         savedCount={savedArticles.length}
         authUser={auth.user}
         savedCountReady={library.ready}
         onTabChange={tab => {
-          if (tab === 'home') navigate('home');
+          if (tab === 'home') handleNewsTab();
           else if (tab === 'library') navigate('saved');
           else if (tab === 'ask') {
             if (activeTab !== 'ask') {

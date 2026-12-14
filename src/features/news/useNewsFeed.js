@@ -101,7 +101,7 @@ function categoryButtons(articles, preferences, activeCategory, showingSaved) {
   ];
 }
 
-export function useNewsFeed(preferences, search, savedArticles, initiallyShowingSaved = false) {
+export function useNewsFeed(preferences, search, savedArticles, initiallyShowingSaved = false, persistCategory = true) {
   const preferencesRef = useRef(preferences);
   const requestId = useRef(0);
   const initialLoadStarted = useRef(false);
@@ -126,8 +126,8 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
   newsService.current ||= createNewsService({ cache, getRange: () => preferencesRef.current.range });
 
   useEffect(() => {
-    setSessionCategory(activeCategory);
-  }, [activeCategory]);
+    if (persistCategory) setSessionCategory(activeCategory);
+  }, [activeCategory, persistCategory]);
 
   const reload = useCallback(async (force = false, nextPreferences) => {
     const id = ++requestId.current;
@@ -271,9 +271,9 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
 
   const selectedArticles = useMemo(() => {
     if (showingSaved) return savedArticles;
-    const categories = preferences.cats.filter(category => category !== 'All News');
     const hours = preferences.range === 'latest' ? 0 : Number(preferences.range);
     const now = Date.now();
+    const categories = preferences.cats.filter(category => category !== 'All News');
     return articles
       .filter(article => preferences.papers.includes(article.pid))
       .filter(article => {

@@ -35,20 +35,48 @@ export const SOURCES=[
  {id:'abp',name:'ABP News',feeds:['https://news.abplive.com/home/feed']},
  {id:'orf',name:'Observer Research Foundation',searchHost:'orfonline.org',feeds:['https://www.orfonline.org/feed/']},
  {id:'cfr',name:'Council on Foreign Relations',feeds:['https://www.cfr.org/feed']},
- {id:'techcrunch',name:'TechCrunch',feeds:['https://techcrunch.com/feed/']},
- {id:'verge',name:'The Verge',feeds:['https://www.theverge.com/rss/index.xml']},
- {id:'wired',name:'WIRED',feeds:['https://www.wired.com/feed/rss']},
- {id:'mittr',name:'MIT Technology Review',feeds:['https://www.technologyreview.com/feed/']},
- {id:'ars',name:'Ars Technica',searchHost:'arstechnica.com',feeds:['https://feeds.arstechnica.com/arstechnica/index']},
  {id:'sciencedaily',name:'ScienceDaily',searchHost:'sciencedaily.com',feeds:['https://www.sciencedaily.com/rss/all.xml']},
  {id:'medicalxpress',name:'Medical Xpress',searchHost:'medicalxpress.com',feeds:['https://medicalxpress.com/rss-feed/']},
  {id:'stat',name:'STAT',searchHost:'statnews.com',feeds:['https://www.statnews.com/feed/','https://www.statnews.com/category/health-tech/feed']},
  {id:'thescientist',name:'The Scientist',searchHost:'the-scientist.com',feeds:['https://www.the-scientist.com/atom/latest']},
  {id:'nature',name:'Nature News',searchHost:'nature.com',feeds:['https://www.nature.com/nature.rss']},
- {id:'venturebeat',name:'VentureBeat',searchHost:'venturebeat.com',feeds:['https://venturebeat.com/feed/']}
+ /* AI sources: news, analysis, opinions and explainers about artificial intelligence. */
+ {id:'aidecoder',name:'The Decoder',feeds:['https://the-decoder.com/feed/']},
+ {id:'aimarktechpost',name:'MarkTechPost',feeds:['https://marktechpost.com/feed/']},
+ {id:'aiaim',name:'Analytics India Magazine',feeds:['https://analyticsindiamag.com/feed/']},
+ {id:'aiventurebeat',name:'VentureBeat (AI)',searchHost:'venturebeat.com',searchOnly:true,feeds:[]},
+ {id:'aideepmind',name:'Google DeepMind',feeds:['https://deepmind.google/blog/rss.xml']},
+ {id:'aisimonwillison',name:'Simon Willison',feeds:['https://simonwillison.net/atom/everything/']},
+ {id:'aiimportai',name:'Import AI',feeds:['https://importai.substack.com/feed']},
+ {id:'aioneusefulthing',name:'One Useful Thing',feeds:['https://oneusefulthing.org/feed']},
+ {id:'aithegradient',name:'The Gradient',feeds:['https://thegradient.pub/rss/']},
+ {id:'aiopenai',name:'OpenAI',feeds:['https://openai.com/news/rss.xml']},
+ {id:'aihuggingface',name:'Hugging Face',feeds:['https://huggingface.co/blog/feed.xml']},
+ {id:'aibair',name:'Berkeley AI Research',feeds:['https://bair.berkeley.edu/blog/feed.xml']},
+ {id:'aisynced',name:'Synced Review',feeds:['https://syncedreview.com/feed/']},
+ {id:'aimittr',name:'MIT Technology Review (AI)',feeds:['https://www.technologyreview.com/topic/artificial-intelligence/feed']},
+ {id:'aiwired',name:'WIRED (AI)',feeds:['https://www.wired.com/feed/tag/ai/latest/rss']},
+ {id:'aimitnews',name:'MIT News',feeds:['https://news.mit.edu/rss/topic/artificial-intelligence2']},
+ {id:'aiscidaily',name:'ScienceDaily (AI)',searchHost:'sciencedaily.com',feeds:['https://www.sciencedaily.com/rss/computers_math/artificial_intelligence.xml']},
+ {id:'aitechcrunch',name:'TechCrunch (AI)',feeds:['https://techcrunch.com/category/artificial-intelligence/feed/']},
+ {id:'aiverge',name:'The Verge (AI)',feeds:['https://www.theverge.com/rss/ai-artificial-intelligence/index.xml']},
+ {id:'aiars',name:'Ars Technica (AI)',feeds:['https://arstechnica.com/ai/feed/']},
+ {id:'ainatmachintell',name:'Nature Machine Intelligence',feeds:['https://www.nature.com/natmachintell.rss']},
+ {id:'aigoogle',name:'Google AI',feeds:['https://blog.google/innovation-and-ai/technology/ai/rss/']},
+ {id:'ainvidiablog',name:'NVIDIA Blog',feeds:['https://blogs.nvidia.com/feed/']},
+ {id:'aiieee',name:'IEEE Spectrum (AI)',feeds:['https://spectrum.ieee.org/feeds/topic/artificial-intelligence.rss']},
+ {id:'aitechxplore',name:'Tech Xplore (AI)',feeds:['https://techxplore.com/rss-feed/machine-learning-ai-news/']},
+ {id:'aiaws',name:'AWS Machine Learning',feeds:['https://aws.amazon.com/blogs/machine-learning/feed/']}
 ];
+/* Every AI-dedicated feed. The separate AI page shows news from all of these,
+   and they are chosen in that page's own filter rather than the main News filters.
+   Publishers already covered by an AI-dedicated feed are not listed again with a
+   general feed, so each outlet is fetched once and the page stays AI-only. */
+export const AI_SOURCES=SOURCES.filter(source=>source.id.startsWith('ai'));
+export const GENERAL_SOURCES=SOURCES.filter(source=>!source.id.startsWith('ai'));
+export const AI_SOURCE_IDS=AI_SOURCES.map(source=>source.id);
 export const NEW_RESEARCH_SOURCE_IDS=['sciencedaily','medicalxpress','stat','thescientist','nature'];
-export const DEFAULT_PAPERS=['ht','hindu','ie','toi','ndtv','it','orf','cfr','techcrunch','verge','wired','mittr','ars','venturebeat',...NEW_RESEARCH_SOURCE_IDS];
+export const DEFAULT_PAPERS=['ht','hindu','ie','toi','ndtv','it','orf','cfr',...NEW_RESEARCH_SOURCE_IDS];
 
 export const CATEGORIES=['All News','Politics','National','International','Opinion','Explained','Business','Economy','Technology','Artificial Intelligence','Science','Education','Sports','Cricket','Entertainment','Bollywood','Health','Muslims','Lifestyle','Environment','Crime','Government & Policies','Startups','Automobile','Agriculture'];
 /* Keyword rules use word boundaries. Publisher section labels take priority when they map to an app category. */

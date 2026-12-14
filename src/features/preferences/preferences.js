@@ -1,4 +1,4 @@
-import { DEFAULT_PAPERS, NEW_RESEARCH_SOURCE_IDS, SOURCES, CATEGORIES } from '../news/newsSources.js';
+import { AI_SOURCE_IDS, DEFAULT_PAPERS, NEW_RESEARCH_SOURCE_IDS, SOURCES, CATEGORIES } from '../news/newsSources.js';
 import { storage } from '../../shared/storage.js';
 
 const PREFERENCES_KEY = 'inh_prefs';
@@ -20,8 +20,10 @@ export const SIZE_STYLES = [
 
 export function loadPreferences() {
   const stored = storage.get(PREFERENCES_KEY, {}) || {};
+  // AI feeds moved to their own page and no longer belong to the main news feed,
+  // so any stored AI selections are dropped here.
   const papers = Array.isArray(stored.papers)
-    ? stored.papers.filter(id => SOURCES.some(source => source.id === id))
+    ? stored.papers.filter(id => SOURCES.some(source => source.id === id) && !AI_SOURCE_IDS.includes(id))
     : DEFAULT_PAPERS.slice();
 
   if (!storage.get('inh_research_sources_added_v1', false)) {
@@ -34,15 +36,7 @@ export function loadPreferences() {
     storage.set('inh_research_sources_added_v1', true);
   }
 
-  // VentureBeat was added after the research-source migration ran, so existing
-  // users need their own one-time flag to get it enabled in their source list.
-  if (!storage.get('inh_venturebeat_source_added_v1', false)) {
-    if (!papers.includes('venturebeat')) {
-      papers.push('venturebeat');
-      storage.set(PREFERENCES_KEY, { ...stored, papers });
-    }
-    storage.set('inh_venturebeat_source_added_v1', true);
-  }
+  // VentureBeat moved to the AI page, so it is no longer part of the News feed.
 
   const cats = Array.isArray(stored.cats) ? stored.cats.filter(category => CATEGORIES.includes(category)) : ['All News'];
   const themePreference = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches

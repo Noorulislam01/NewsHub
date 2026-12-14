@@ -6,7 +6,7 @@ const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50];
 const DEFAULT_PAGE_SIZE = 20;
 const PAGE_BUTTON_COUNT = 5;
 
-export default function NewsGrid({ groups, showingSaved, resetKey, totalArticles, loading, savedArticles, readArticleKeys, canSave, onSave, onRequireLogin, onRefresh, onToggleRead, onExploreStory, focusArticleRequest, emptyTitle, emptyMessage }) {
+export default function NewsGrid({ groups, showingSaved, resetKey, totalArticles, loading, savedArticles, readArticleKeys, canSave, onSave, onRequireLogin, onRefresh, onToggleRead, onExploreStory, focusArticleRequest, emptyTitle, emptyMessage, scrollElementId = 'grid' }) {
   const [pages, setPages] = useState({ feed: 1, library: 1 });
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const pageKey = showingSaved ? 'library' : 'feed';
@@ -80,7 +80,7 @@ export default function NewsGrid({ groups, showingSaved, resetKey, totalArticles
 
   const changePage = nextPage => {
     setPage(nextPage);
-    document.getElementById('grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById(scrollElementId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   return <>
