@@ -223,6 +223,8 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme;
+    document.documentElement.dataset.font = preferences.font;
+    document.documentElement.dataset.size = preferences.size;
     savePreferences(preferences);
     applySystemBarBackground(preferences.theme);
   }, [preferences]);
@@ -385,6 +387,18 @@ export default function App() {
     setDraftPreferences(current => ({ ...current, theme: nextTheme }));
   }
 
+  function changeTextFont(nextFont) {
+    document.documentElement.dataset.font = nextFont;
+    setPreferences(current => ({ ...current, font: nextFont }));
+    setDraftPreferences(current => ({ ...current, font: nextFont }));
+  }
+
+  function changeTextSize(nextSize) {
+    document.documentElement.dataset.size = nextSize;
+    setPreferences(current => ({ ...current, size: nextSize }));
+    setDraftPreferences(current => ({ ...current, size: nextSize }));
+  }
+
   function refreshNews() {
     if (feed.loading) return;
     setSourceNavigation(null);
@@ -490,7 +504,7 @@ export default function App() {
       <div className={`account-drawer-layer${accountMenuOpen ? ' is-open' : ''}`} aria-hidden={!accountMenuOpen}>
         <button className="account-drawer-backdrop" type="button" aria-label="Close account menu" tabIndex={accountMenuOpen ? 0 : -1} onClick={() => setAccountMenuOpen(false)} />
         <aside className="account-drawer" id="accountDrawer" aria-label="Account menu" inert={!accountMenuOpen}>
-          <ToolsPage authUser={auth.user} theme={preferences.theme} onThemeChange={changeTheme} installAvailable={installAvailable} onInstall={installApp} onSignOut={signOut} onRequireLogin={requireLogin} onChangePassword={openPasswordChange} />
+          <ToolsPage authUser={auth.user} theme={preferences.theme} onThemeChange={changeTheme} textFont={preferences.font} textSize={preferences.size} onTextFontChange={changeTextFont} onTextSizeChange={changeTextSize} installAvailable={installAvailable} onInstall={installApp} onSignOut={signOut} onRequireLogin={requireLogin} onChangePassword={openPasswordChange} />
         </aside>
       </div>
       <FilterPanel

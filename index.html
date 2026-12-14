@@ -10,11 +10,17 @@
       (() => {
         const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         let theme = systemTheme;
+        let font = 'default';
+        let size = 'default';
         try {
-          const storedTheme = JSON.parse(localStorage.getItem('inh_prefs') || '{}')?.theme;
-          if (storedTheme === 'dark' || storedTheme === 'light') theme = storedTheme;
+          const stored = JSON.parse(localStorage.getItem('inh_prefs') || '{}') || {};
+          if (stored.theme === 'dark' || stored.theme === 'light') theme = stored.theme;
+          if (typeof stored.font === 'string') font = stored.font;
+          if (typeof stored.size === 'string') size = stored.size;
         } catch {}
         document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.font = font;
+        document.documentElement.dataset.size = size;
       })();
     </script>
     <style>
