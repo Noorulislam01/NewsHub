@@ -14,11 +14,7 @@ const ALLOWED_HOSTS = [
   'twocircles.net', 'millattimes.com', 'clarionindia.net', 'indiatomorrow.net',
   'ummid.com', 'siasat.com', 'milligazette.com', 'munsifdaily.com',
   'theaawaz.com', 'thequint.com', 'newslaundry.com', 'thenewsminute.com',
-  'caravanmagazine.in', 'newsclick.in',
-  'the-decoder.com', 'marktechpost.com', 'analyticsindiamag.com', 'deepmind.google',
-  'simonwillison.net', 'substack.com', 'oneusefulthing.org', 'thegradient.pub',
-  'openai.com', 'huggingface.co', 'berkeley.edu', 'syncedreview.com', 'news.mit.edu',
-  'blog.google', 'nvidia.com', 'spectrum.ieee.org', 'techxplore.com', 'aws.amazon.com'
+  'caravanmagazine.in', 'newsclick.in'
 ];
 
 function response(body, status = 200, headers = {}) {

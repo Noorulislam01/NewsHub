@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { classifyArticle } from './classification.js';
 import { createNewsService } from './newsService.js';
-import { AI_SOURCE_IDS, CATEGORIES, SOURCES } from './newsSources.js';
+import { CATEGORIES, SOURCES } from './newsSources.js';
 import { storage } from '../../shared/storage.js';
 
 const STOP_WORDS = new Set('the a an of to in on for and or at by with is are was be as from after over says said new how why what who will its it this that into amid'.split(' '));
 const ACTIVE_CATEGORY_KEY = 'inh_active_category';
-// Sentinel value for the dedicated AI pill; it is not a real category.
-const AI_PILL = '__ai__';
 const MAX_CONCURRENT_SOURCES = 4;
 const cache = storage;
 
@@ -71,7 +69,7 @@ function groupStories(articles) {
   return groups.map(({ main, others }) => ({ main, others }));
 }
 
-function categoryButtons(articles, preferences, activeCategory, showingSaved, aiMode) {
+function categoryButtons(articles, preferences, activeCategory, showingSaved) {
   if (showingSaved) return [];
   const selected = preferences.cats.filter(category => category !== 'All News');
   let categories = selected;
@@ -80,7 +78,7 @@ function categoryButtons(articles, preferences, activeCategory, showingSaved, ai
     const now = Date.now();
     const available = new Set();
     articles
-      .filter(article => (aiMode ? AI_SOURCE_IDS.includes(article.pid) : preferences.papers.includes(article.pid)) && (!hours || (article.date && now - article.date <= hours * 36e5)))
+      .filter(article => preferences.papers.includes(article.pid) && (!hours || (article.date && now - article.date <= hours * 36e5)))
       .forEach(article => {
         // Get all categories (primary + tags) for category availability
         const allCats = article.cats && typeof article.cats === 'object' && article.cats.primary
@@ -94,12 +92,11 @@ function categoryButtons(articles, preferences, activeCategory, showingSaved, ai
   }
   const showReset = !selected.length || selected.length > 1;
   return [
-    { label: 'AI', value: AI_PILL, ai: true, active: aiMode },
-    ...(showReset ? [{ label: selected.length ? 'All selected' : 'All News', value: '', active: !aiMode && activeCategory === null }] : []),
+    ...(showReset ? [{ label: selected.length ? 'All selected' : 'All News', value: '', active: activeCategory === null }] : []),
     ...categories.map(category => ({
       label: category,
       value: category,
-      active: !aiMode && (activeCategory === category || (!activeCategory && selected.length === 1))
+      active: activeCategory === category || (!activeCategory && selected.length === 1)
     }))
   ];
 }
@@ -124,8 +121,6 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
       : null;
   });
   const [showingSaved, setShowingSaved] = useState(initiallyShowingSaved);
-  const [aiMode, setAiModeState] = useState(false);
-  const aiModeRef = useRef(false);
 
   preferencesRef.current = preferences;
   newsService.current ||= createNewsService({ cache, getRange: () => preferencesRef.current.range });
@@ -138,9 +133,7 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
     const id = ++requestId.current;
     const currentPreferences = nextPreferences || preferencesRef.current;
     preferencesRef.current = currentPreferences;
-    const sources = aiModeRef.current
-      ? SOURCES.filter(source => AI_SOURCE_IDS.includes(source.id))
-      : SOURCES.filter(source => currentPreferences.papers.includes(source.id));
+    const sources = SOURCES.filter(source => currentPreferences.papers.includes(source.id));
     const bySource = {};
     let articleUpdateFrame = 0;
     let updated = updatedRef.current;
@@ -241,22 +234,6 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
     setLoading(false);
   }, []);
 
-  // Enter or leave the dedicated AI view. Leaving only filters the already
-  // loaded articles, so a full re-fetch is not needed until the next refresh.
-  const setAiMode = useCallback(value => {
-    aiModeRef.current = value;
-    setAiModeState(value);
-  }, []);
-
-  // The AI pill loads every AI-dedicated feed, regardless of the reader's
-  // source selection, then shows them latest-first.
-  const showAiNews = useCallback(() => {
-    aiModeRef.current = true;
-    setAiModeState(true);
-    setActiveCategory(null);
-    reload(false);
-  }, [reload]);
-
   useEffect(() => {
     activeRef.current = true;
     if (!initialLoadStarted.current) {
@@ -294,15 +271,9 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
 
   const selectedArticles = useMemo(() => {
     if (showingSaved) return savedArticles;
+    const categories = preferences.cats.filter(category => category !== 'All News');
     const hours = preferences.range === 'latest' ? 0 : Number(preferences.range);
     const now = Date.now();
-    if (aiMode) {
-      return articles
-        .filter(article => AI_SOURCE_IDS.includes(article.pid))
-        .filter(article => !hours || (article.date && now - article.date <= hours * 36e5))
-        .sort((left, right) => (right.date || 0) - (left.date || 0));
-    }
-    const categories = preferences.cats.filter(category => category !== 'All News');
     return articles
       .filter(article => preferences.papers.includes(article.pid))
       .filter(article => {
@@ -315,14 +286,14 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
       })
       .filter(article => !hours || (article.date && now - article.date <= hours * 36e5))
       .sort((left, right) => (right.date || 0) - (left.date || 0));
-  }, [articles, preferences, showingSaved, savedArticles, aiMode]);
+  }, [articles, preferences, showingSaved, savedArticles]);
 
   const visibleArticles = useMemo(() => {
     if (showingSaved) return selectedArticles;
     const query = search.trim().toLowerCase();
     return selectedArticles
       .filter(article => {
-        if (aiMode || !activeCategory) return true;
+        if (!activeCategory) return true;
         // Check if article matches active category (primary or tags)
         const allCats = article.cats && typeof article.cats === 'object' && article.cats.primary
           ? [article.cats.primary, ...(article.cats.tags || [])]
@@ -330,11 +301,11 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
         return allCats.includes(activeCategory);
       })
       .filter(article => !query || `${article.title} ${article.summary}`.toLowerCase().includes(query));
-  }, [selectedArticles, search, activeCategory, showingSaved, aiMode]);
+  }, [selectedArticles, search, activeCategory, showingSaved]);
 
   const groups = useMemo(() => groupStories(visibleArticles), [visibleArticles]);
   const allSelectedGroups = useMemo(() => groupStories(selectedArticles), [selectedArticles]);
-  const categoryNav = useMemo(() => categoryButtons(articles, preferences, activeCategory, showingSaved, aiMode), [articles, preferences, activeCategory, showingSaved, aiMode]);
+  const categoryNav = useMemo(() => categoryButtons(articles, preferences, activeCategory, showingSaved), [articles, preferences, activeCategory, showingSaved]);
 
   return {
     articles,
@@ -350,9 +321,6 @@ export function useNewsFeed(preferences, search, savedArticles, initiallyShowing
     setActiveCategory,
     showingSaved,
     setShowingSaved,
-    aiMode,
-    setAiMode,
-    showAiNews,
     reload
   };
 }
