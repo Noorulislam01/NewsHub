@@ -13,7 +13,7 @@ const AI_DATE_RANGES = [
   { id: '168', label: 'Last 7 Days' }
 ];
 const ALL_AI_SOURCE_IDS = AI_SOURCE_IDS.slice();
-const AI_VIEW_KEY = 'onh_ai_view_v2';
+const AI_VIEW_KEY = 'onh_ai_view_v3';
 
 function readAiView() {
   try {

@@ -66,12 +66,18 @@ export const SOURCES=[
  {id:'ainvidiablog',name:'NVIDIA Blog',feeds:['https://blogs.nvidia.com/feed/']},
  {id:'aiieee',name:'IEEE Spectrum (AI)',feeds:['https://spectrum.ieee.org/feeds/topic/artificial-intelligence.rss']},
  {id:'aitechxplore',name:'Tech Xplore (AI)',feeds:['https://techxplore.com/rss-feed/machine-learning-ai-news/']},
- {id:'aiaws',name:'AWS Machine Learning',feeds:['https://aws.amazon.com/blogs/machine-learning/feed/']}
+ {id:'aiaws',name:'AWS Machine Learning',feeds:['https://aws.amazon.com/blogs/machine-learning/feed/']},
+ /* Full (non-topic-limited) feeds of the tech outlets, shown in the AI page as well. */
+ {id:'aitechcrunchgeneral',name:'TechCrunch',feeds:['https://techcrunch.com/feed/']},
+ {id:'aivergegeneral',name:'The Verge',feeds:['https://www.theverge.com/rss/index.xml']},
+ {id:'aiwiredgeneral',name:'WIRED',feeds:['https://www.wired.com/feed/rss']},
+ {id:'aimittrgeneral',name:'MIT Technology Review',feeds:['https://www.technologyreview.com/feed/']},
+ {id:'aiarsgeneral',name:'Ars Technica',searchHost:'arstechnica.com',feeds:['https://feeds.arstechnica.com/arstechnica/index']},
+ {id:'aiventurebeatgeneral',name:'VentureBeat',searchHost:'venturebeat.com',feeds:['https://venturebeat.com/feed/']}
 ];
-/* Every AI-dedicated feed. The separate AI page shows news from all of these,
-   and they are chosen in that page's own filter rather than the main News filters.
-   Publishers already covered by an AI-dedicated feed are not listed again with a
-   general feed, so each outlet is fetched once and the page stays AI-only. */
+/* Every feed shown in the AI page. It is chosen in that page's own filter rather
+   than the main News filters. The tech outlets appear both as their AI-tagged feed
+   and as their full feed, so their non-AI coverage shows here too. */
 export const AI_SOURCES=SOURCES.filter(source=>source.id.startsWith('ai'));
 export const GENERAL_SOURCES=SOURCES.filter(source=>!source.id.startsWith('ai'));
 export const AI_SOURCE_IDS=AI_SOURCES.map(source=>source.id);
