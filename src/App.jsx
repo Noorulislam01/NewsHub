@@ -325,6 +325,7 @@ export default function App() {
     setFiltersOpen(false);
     feed.setShowingSaved(false);
     feed.setActiveCategory(null);
+    feed.setAiMode(false);
     setPreferences(draftPreferences);
     feed.reload(true, draftPreferences);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -554,7 +555,12 @@ export default function App() {
                 aria-pressed={button.active}
                 onClick={() => {
                   setSourceNavigation(null);
-                  feed.setActiveCategory(button.value || null);
+                  if (button.ai) {
+                    feed.showAiNews();
+                  } else {
+                    feed.setAiMode(false);
+                    feed.setActiveCategory(button.value || null);
+                  }
                   document.getElementById('grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
               >
@@ -583,7 +589,7 @@ export default function App() {
           <NewsGrid
             groups={sharedArticle ? [{ main: sharedArticle, others: [] }] : (activeTab === 'library' ? (library.loading ? [] : savedNewsGroups) : feed.groups)}
             showingSaved={activeTab === 'library'}
-            resetKey={`${sharedArticle?.link || ''}|${feed.activeCategory || ''}|${preferences.range}|${preferences.papers.join(',')}|${preferences.cats.join(',')}|${sourceNavigation?.id || ''}|${librarySection}|${newsSearch}`}
+            resetKey={`${sharedArticle?.link || ''}|${feed.activeCategory || ''}|${feed.aiMode ? 'ai' : ''}|${preferences.range}|${preferences.papers.join(',')}|${preferences.cats.join(',')}|${sourceNavigation?.id || ''}|${librarySection}|${newsSearch}`}
             totalArticles={sharedArticle ? 1 : activeTab === 'library' ? savedNewsArticles.length : feed.totalArticles}
             loading={activeTab === 'library' ? library.loading : feed.loading}
             savedArticles={savedArticles}
