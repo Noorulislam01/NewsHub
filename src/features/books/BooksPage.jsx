@@ -668,41 +668,6 @@ async function cleanUpPageText(text) {
   return cleaned;
 }
 
-// Reading mode can show a page translated into Urdu or Hindi. Each page is translated
-// once per language and kept for the session, so flipping back to a page (or returning
-// to a language) shows the translation instantly instead of asking Gemini again.
-const readerTranslateCache = new Map();
-
-// Languages offered by the Reading-mode "Translate" switch, in display order.
-const READER_TRANSLATIONS = [
-  ['off', 'Original'],
-  ['ur', 'اردو'],
-  ['hi', 'हिन्दी']
-];
-const READER_TRANSLATION_LABELS = { ur: 'Urdu', hi: 'Hindi' };
-
-async function translateReaderText(text, language) {
-  const raw = String(text || '').trim().slice(0, MAX_PAGE_TEXT);
-  if (!raw) return '';
-  const cacheKey = `${language}:${raw}`;
-  const cached = readerTranslateCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-  const { data: { session } } = await supabase.auth.getSession();
-  const response = await fetch(apiUrl('/api/reader-translate'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-    body: JSON.stringify({ text: raw, language })
-  });
-  const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || 'Could not translate this page.');
-  const translated = String(payload.text || '').trim();
-  if (translated) {
-    if (readerTranslateCache.size >= 60) readerTranslateCache.delete(readerTranslateCache.keys().next().value);
-    readerTranslateCache.set(cacheKey, translated);
-  }
-  return translated;
-}
-
 // Extracted (and AI-cleaned) page text is cached per book and page for the session,
 // so flipping back to a page shows it instantly instead of OCR'ing and cleaning again.
 const readerPageCache = new Map();
@@ -1828,11 +1793,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const scrubTextTimerRef = useRef(0);
   const scrubLiveRef = useRef(1);
   const [pageText, setPageText] = useState('');
-  // Reading mode can show the page translated into Urdu or Hindi; 'off' shows the original.
-  const [readerTranslateLang, setReaderTranslateLang] = useState('off');
-  const [translatedText, setTranslatedText] = useState('');
-  const [translateStatus, setTranslateStatus] = useState('');
-  const translateRequestIdRef = useRef(0);
   const [ocrStatus, setOcrStatus] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -3015,9 +2975,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     highlightRangeRef.current = null;
     setHighlightMode(next);
     if (next) {
-      // Highlights are stored against the original page text, so arming highlight mode
-      // drops any active translation and works on the original.
-      setReaderTranslateLang('off');
       // An open dictionary card listens for pointer/scroll events and collapses
       // selections when they fire — it must not survive into highlight mode.
       closeReaderDictionary();
@@ -3058,65 +3015,25 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }, []);
 
   const pageHighlights = useMemo(() => highlights.filter(item => item.page === pageNumber), [highlights, pageNumber]);
-  // Saved highlights and word lookups are anchored to the original page text, so while a
-  // translation is showing they are left alone rather than mapped onto translated text.
-  const readerTranslateActive = readerMode === 'text' && readerTranslateLang !== 'off';
 
   // Reading mode owns its DOM through React, so highlights are applied as real marks
   // after each render of the page text.
   useLayoutEffect(() => {
-    if (readerMode !== 'text' || readerTranslateActive || !documentHandle || !pageText) return;
+    if (readerMode !== 'text' || !documentHandle || !pageText) return;
     const surface = readerDocumentRef.current?.querySelector('.reader-text');
     if (surface) applyReadingHighlights(surface, pageHighlights);
-  }, [readerMode, readerTranslateActive, pageText, pageHighlights, documentHandle]);
+  }, [readerMode, pageText, pageHighlights, documentHandle]);
 
   // Every Reading-mode page opens at the top — the previous page's scroll depth is
   // not carried over. The flip animation still originates from the reader's position
   // because animatePageFlip clones the live scroll offset.
   useLayoutEffect(() => {
-    if (readerMode !== 'text' || !documentHandle || (!pageText && !translatedText)) return;
+    if (readerMode !== 'text' || !documentHandle || !pageText) return;
     const surface = readerDocumentRef.current?.querySelector('.reader-text');
     // TEMP-DEBUG: remove after diagnosing bottom-flip shift
     if (surface) console.log('[flipdbg] reset', JSON.stringify({ was: surface.scrollTop, len: surface.textContent.length }));
     if (surface && surface.scrollTop !== 0) surface.scrollTop = 0;
-  }, [readerMode, pageText, translatedText, documentHandle]);
-
-  // Reading mode can show the current page in Urdu or Hindi. The cleaned page text is
-  // sent to Gemini once per language (and cached), then rendered with the same block
-  // styling as the original. Switching back to Original drops it without re-fetching.
-  useEffect(() => {
-    // Bumping the request id first invalidates any translation still in flight when the
-    // language is switched back to Original or the page changes.
-    const requestId = ++translateRequestIdRef.current;
-    if (readerMode !== 'text' || readerTranslateLang === 'off' || !pageText) {
-      setTranslatedText('');
-      setTranslateStatus('');
-      return undefined;
-    }
-    // The page's own block prefixes (# heading, ## subheading, > page number) are sent
-    // too, so the translated page keeps its headings and layout.
-    const source = pageText.trim().slice(0, MAX_PAGE_TEXT);
-    const cached = readerTranslateCache.get(`${readerTranslateLang}:${source}`);
-    if (cached !== undefined) {
-      setTranslatedText(cached);
-      setTranslateStatus('');
-      return undefined;
-    }
-    setTranslatedText('');
-    setTranslateStatus('translating');
-    translateReaderText(source, readerTranslateLang)
-      .then(result => {
-        if (translateRequestIdRef.current !== requestId) return;
-        setTranslatedText(result);
-        setTranslateStatus('');
-      })
-      .catch(() => {
-        if (translateRequestIdRef.current !== requestId) return;
-        setTranslatedText('');
-        setTranslateStatus('failed');
-      });
-    return undefined;
-  }, [readerMode, readerTranslateLang, pageText]);
+  }, [readerMode, pageText, documentHandle]);
 
   // The highlight menu closes on any tap outside it; taps inside keep it open so a
   // colour can be picked or the mark removed.
@@ -4134,12 +4051,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                 <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF mode</button>
                 <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Reading Mode</button>
               </nav>
-              {readerMode === 'text' && <div className="reader-pdf-tone-picker reader-translate-picker" role="group" aria-label="Translate this page">
-                <span>Translate</span>
-                <div>
-                  {READER_TRANSLATIONS.map(([code, label]) => <button key={code} type="button" lang={code === 'off' ? undefined : code} className={readerTranslateLang === code ? 'is-active' : ''} aria-pressed={readerTranslateLang === code} onClick={() => setReaderTranslateLang(code)}>{label}</button>)}
-                </div>
-              </div>}
               {readerMode === 'pdf' && <div className="reader-pdf-tone-picker reader-nav-picker" role="group" aria-label="PDF page navigation">
                 <span>Page navigation</span>
                 <div>
@@ -4168,7 +4079,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>
           {readerMode === 'pdf'
             ? <div key="pdf-viewer" className="reader-pdf-viewer" ref={readerPdfViewerRef} role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
-            : <div key="reader-text" className={`reader-text${readerTranslateActive && readerTranslateLang === 'ur' ? ' is-rtl' : ''}`} role="region" tabIndex={0} dir={readerTranslateActive && readerTranslateLang === 'ur' ? 'rtl' : undefined} lang={readerTranslateActive ? readerTranslateLang : undefined} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : readerTranslateActive && translateStatus === 'translating' ? `Translating to ${READER_TRANSLATION_LABELS[readerTranslateLang]}…` : readerTranslateActive && translateStatus === 'failed' ? `Could not translate this page to ${READER_TRANSLATION_LABELS[readerTranslateLang]}. Try another page or switch back to Original.` : readerTranslateActive ? (translatedText ? <ReaderTextBlocks key={`${readerTranslateLang}:${translatedText}`} text={translatedText} /> : 'No selectable text was found on this page.') : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : 'No selectable text was found on this page.'}</div>}
+            : <div key="reader-text" className="reader-text" role="region" tabIndex={0} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : 'No selectable text was found on this page.'}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>

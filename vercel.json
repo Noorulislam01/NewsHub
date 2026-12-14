@@ -22,9 +22,6 @@
     },
     "api/reader-clean.mjs": {
       "maxDuration": 45
-    },
-    "api/reader-translate.mjs": {
-      "maxDuration": 45
     }
   }
 }
