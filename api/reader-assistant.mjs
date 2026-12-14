@@ -46,9 +46,11 @@ async function handle(request) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return json(503, { error: 'Gemini is not configured for the book assistant.' });
 
+  // gemini-3.8-flash answers 429 "quota exceeded" on this key, so the lite model leads here
+  // as well, and the larger one stays as the fallback for when its quota is available again.
   const models = [...new Set([
-    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite'
+    process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash'
   ])];
   const system = [
     'You are Gemini, a helpful general-purpose assistant inside a personal PDF reader.',

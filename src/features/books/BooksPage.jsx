@@ -668,6 +668,256 @@ async function cleanUpPageText(text) {
   return cleaned;
 }
 
+// Reading mode can show a page translated into Urdu or Hindi. Each page is translated
+// once per language and kept for the session, so flipping back to a page (or returning
+// to a language) shows the translation instantly instead of asking Gemini again.
+const readerTranslateCache = new Map();
+// A background prefetch and the page actually being opened ask for the same translation, so
+// the second ask joins the request already on its way rather than paying for the page twice.
+const readerTranslateInflight = new Map();
+
+// A translation is only worth handing back if it still describes the page it was made from,
+// so the cleaned page text it was made from is hashed along with it. FNV-1a over the text's
+// code units: the same page always hashes the same, and a page whose extraction has changed
+// hashes differently and is translated again.
+function readerTranslationHash(text) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+// Translations are kept per reader, so they are read and written with the reader's own session
+// against their own row. Every failure here is silent: a translation that cannot be stored is
+// still a translation the reader is reading, and one that cannot be recalled is simply made
+// again — which is exactly what happened before any of this was stored at all.
+let readerTranslationStoreWarned = false;
+function warnReaderTranslationStore(error) {
+  if (readerTranslationStoreWarned) return;
+  readerTranslationStoreWarned = true;
+  console.warn('Stored translations are unavailable — run supabase/migrations/202612140001_user_book_translations.sql to keep them between visits.', error?.message || error || '');
+}
+
+async function readStoredReaderTranslation({ bookId, page, language, sourceHash }) {
+  if (!supabase || !bookId || !page) return '';
+  try {
+    const { data, error } = await supabase.from('user_book_translations')
+      .select('text,source_hash')
+      .eq('book_id', bookId)
+      .eq('page', page)
+      .eq('language', language)
+      .maybeSingle();
+    if (error) { warnReaderTranslationStore(error); return ''; }
+    const text = String(data?.text || '').trim();
+    return text && data.source_hash === sourceHash ? text : '';
+  } catch (error) {
+    warnReaderTranslationStore(error);
+    return '';
+  }
+}
+
+function saveStoredReaderTranslation({ userId, bookId, page, language, sourceHash, text }) {
+  if (!supabase || !userId || !bookId || !page || !text) return;
+  // Deliberately not awaited: the reader is already looking at the translation, and storing it
+  // must never be something a page turn waits on.
+  supabase.from('user_book_translations')
+    .upsert({ user_id: userId, book_id: bookId, page, language, source_hash: sourceHash, text }, { onConflict: 'user_id,book_id,page,language' })
+    .then(({ error }) => { if (error) warnReaderTranslationStore(error); })
+    .catch(error => warnReaderTranslationStore(error));
+}
+
+// Languages offered by the Reading-mode "Translate" switch, in display order.
+const READER_TRANSLATIONS = [
+  ['off', 'Original'],
+  ['ur', 'اردو'],
+  ['hi', 'हिन्दी']
+];
+
+// The Reading-mode switch steps through those languages and wraps around, so Original is
+// always within a tap or two of wherever the reader has landed.
+function nextReaderTranslation(current) {
+  const index = READER_TRANSLATIONS.findIndex(([code]) => code === current);
+  return READER_TRANSLATIONS[(index + 1) % READER_TRANSLATIONS.length][0];
+}
+// Everything the reading surface can say while a page is being produced — and when it cannot
+// be produced at all — written in the script the reader picked, so choosing Hindi or Urdu
+// never leaves a stray English line behind. "Original" (off) keeps English.
+const READER_SURFACE_MESSAGES = {
+  off: {
+    translateLabel: 'Translate',
+    translateSwitch: 'Translate this page to Urdu',
+    reading: 'Reading this page…',
+    ocr: 'This page looks like a scan. Running OCR to read its text…',
+    cleaning: 'Cleaning up the extracted text…',
+    translating: 'Translating this page…',
+    findingWord: 'Looking up the English word…',
+    ocrFailed: 'This page looks like a scan, but OCR could not read it.',
+    noText: 'No selectable text was found on this page.',
+    translateFailed: 'Could not translate this page. Try another page or switch back to Original.',
+    // Used when the request never reached the server or came back without a reason of its own,
+    // so the browser's own English wording never shows on a translated page.
+    networkFailed: 'Could not reach the translation service. Check your connection and try again.',
+    statusFailed: status => `Could not translate this page (HTTP ${status}). Please try again.`,
+    retry: 'Try again',
+    // Announced, not drawn: the label of the reading surface and of the page counter. Both
+    // follow the translated page so a screen reader is not left speaking English over Urdu.
+    surfaceLabel: 'Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.',
+    pageOf: (page, total) => `Page ${page} of ${total}`,
+    wordNotFound: 'This word has no English equivalent to look up. Switch back to Original to look up the English word.'
+  },
+  ur: {
+    translateLabel: 'ترجمہ',
+    translateSwitch: 'اردو میں ترجمہ — ہندی کے لیے دبائیں',
+    reading: 'اس صفحے کو پڑھا جا رہا ہے…',
+    ocr: 'یہ صفحہ اسکین لگتا ہے۔ اس کا متن پڑھنے کے لیے OCR چل رہا ہے…',
+    cleaning: 'نکالے گئے متن کی صفائی کی جا رہی ہے…',
+    translating: 'اردو میں ترجمہ ہو رہا ہے…',
+    findingWord: 'انگریزی لفظ تلاش کیا جا رہا ہے…',
+    ocrFailed: 'یہ صفحہ اسکین لگتا ہے، مگر OCR اسے پڑھ نہیں سکا۔',
+    noText: 'اس صفحے پر کوئی قابلِ انتخاب متن نہیں ملا۔',
+    translateFailed: 'اس صفحے کا اردو میں ترجمہ نہیں ہو سکا۔ کوئی دوسرا صفحہ آزمائیں یا Original پر واپس جائیں۔',
+    networkFailed: 'ترجمے کی سروس تک رسائی نہیں ہو سکی۔ اپنا انٹرنیٹ دیکھیں اور دوبارہ کوشش کریں۔',
+    statusFailed: status => `اس صفحے کا ترجمہ نہیں ہو سکا (HTTP ${status})۔ براہِ کرم دوبارہ کوشش کریں۔`,
+    retry: 'دوبارہ کوشش کریں',
+    surfaceLabel: 'پڑھنے کے قابل صفحے کا متن۔ کسی لفظ کا مطلب دیکھنے کے لیے اسے دبائے رکھیں یا دو بار دبائیں۔ صفحے بدلنے کے لیے بائیں یا دائیں سوائپ کریں۔ ریڈر کنٹرول چھپانے یا دکھانے کے لیے ٹیپ کریں۔',
+    pageOf: (page, total) => `صفحہ ${page} از ${total}`,
+    wordNotFound: 'اس لفظ کا کوئی انگریزی متبادل نہیں ملا۔ انگریزی لفظ دیکھنے کے لیے Original پر واپس جائیں۔'
+  },
+  hi: {
+    translateLabel: 'अनुवाद',
+    translateSwitch: 'हिन्दी में अनुवाद — Original के लिए दबाएँ',
+    reading: 'यह पृष्ठ पढ़ा जा रहा है…',
+    ocr: 'यह पृष्ठ स्कैन जैसा लगता है। इसका टेक्स्ट पढ़ने के लिए OCR चल रहा है…',
+    cleaning: 'निकाले गए टेक्स्ट की सफ़ाई की जा रही है…',
+    translating: 'हिन्दी में अनुवाद किया जा रहा है…',
+    findingWord: 'अंग्रेज़ी शब्द देखा जा रहा है…',
+    ocrFailed: 'यह पृष्ठ स्कैन जैसा लगता है, लेकिन OCR इसे पढ़ नहीं सका।',
+    noText: 'इस पृष्ठ पर कोई चुनने योग्य टेक्स्ट नहीं मिला।',
+    translateFailed: 'इस पृष्ठ का हिन्दी में अनुवाद नहीं हो सका। कोई दूसरा पृष्ठ आज़माएँ या Original पर वापस जाएँ।',
+    networkFailed: 'अनुवाद सेवा तक नहीं पहुँचा जा सका। अपना इंटरनेट देखें और दोबारा कोशिश करें।',
+    statusFailed: status => `इस पृष्ठ का अनुवाद नहीं हो सका (HTTP ${status})। कृपया दोबारा कोशिश करें।`,
+    retry: 'दोबारा कोशिश करें',
+    surfaceLabel: 'पढ़ने योग्य पृष्ठ टेक्स्ट। किसी शब्द का अर्थ देखने के लिए उसे दबाकर रखें या दो बार दबाएँ। पृष्ठ बदलने के लिए बाएँ या दाएँ स्वाइप करें। रीडर कंट्रोल छिपाने या दिखाने के लिए टैप करें।',
+    pageOf: (page, total) => `पृष्ठ ${page} / ${total}`,
+    wordNotFound: 'इस शब्द का कोई अंग्रेज़ी समतुल्य नहीं मिला। अंग्रेज़ी शब्द देखने के लिए Original पर वापस जाएँ।'
+  }
+};
+
+// Some of those lines carry a value of their own (the HTTP status being reported, the page
+// number), so they are read through this instead of being touched directly.
+function readerMessage(language, key, ...args) {
+  const value = (READER_SURFACE_MESSAGES[language] || READER_SURFACE_MESSAGES.off)[key];
+  return typeof value === 'function' ? value(...args) : value;
+}
+
+// One page of a book, in one language, once. The session cache answers immediately, the
+// translations stored for this reader answer without asking Gemini at all, and only a page
+// that has never been translated here goes to the model — whose answer is then stored, so
+// the next visit to this page (or the next device) is the fast path.
+// `target` is the page being translated: { bookId, page }. Without it the translation is
+// still made, it just cannot be stored or recalled.
+async function translateReaderText(text, language, target = {}) {
+  const { bookId = '', page = 0 } = target;
+  const raw = String(text || '').trim().slice(0, MAX_PAGE_TEXT);
+  if (!raw) return '';
+  const cacheKey = `${language}:${raw}`;
+  const cached = readerTranslateCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  // Turning forward onto a page whose background translation is still running lands here:
+  // the page is joined to that request instead of being translated a second time.
+  const pending = readerTranslateInflight.get(cacheKey);
+  if (pending) return pending;
+  const request = (async () => {
+    const sourceHash = readerTranslationHash(raw);
+    const remember = value => {
+      // Room for two languages' worth of a long chapter: the background prefetch fills this
+      // faster than the reader turns pages.
+      if (readerTranslateCache.size >= 200) readerTranslateCache.delete(readerTranslateCache.keys().next().value);
+      readerTranslateCache.set(cacheKey, value);
+      return value;
+    };
+    // A page translated on an earlier day is still a translated page, so the stored copy is
+    // asked for first and the model is left alone whenever it answers.
+    const stored = await readStoredReaderTranslation({ bookId, page, language, sourceHash });
+    if (stored) return remember(stored);
+    let response;
+    let sessionUserId = '';
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      response = await fetch(apiUrl('/api/reader-translate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
+        body: JSON.stringify({ text: raw, language })
+      });
+      sessionUserId = session?.user?.id || '';
+    } catch {
+      // The request never arrived, so there is no server wording to show; the reader's own
+      // language supplies the line instead of the browser's English "Failed to fetch".
+      throw new Error(readerMessage(language, 'networkFailed'));
+    }
+    // The dev server can answer with an empty body, so a failed parse must not hide the
+    // real reason: keep whatever the server said and fall back to the HTTP status, said in
+    // the language the reader asked for.
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || readerMessage(language, 'statusFailed', response.status));
+    const translated = String(payload?.text || '').trim();
+    if (!translated) return '';
+    // Kept for the next time this page is opened — in this session, or on the next visit.
+    saveStoredReaderTranslation({ userId: sessionUserId, bookId, page, language, sourceHash, text: translated });
+    return remember(translated);
+  })().finally(() => { readerTranslateInflight.delete(cacheKey); });
+  readerTranslateInflight.set(cacheKey, request);
+  return request;
+}
+
+// Gemini needs a few seconds per page, so a reader turning forward would meet the loading
+// spinner on every new page. Once the page on screen has been translated, the page after it
+// is translated here, in the background, while the reader is still reading the current one.
+// The answer only ever goes into the cache — the surface always shows the page the reader is
+// actually on — so this can never move the page under them. Debounced, so a burst of page
+// turns leaves no more than one lookup behind.
+let readerTranslatePrefetchTimer = 0;
+
+function scheduleTranslatePrefetch(pdf, bookId, pageNumber, language) {
+  window.clearTimeout(readerTranslatePrefetchTimer);
+  if (!pdf || !language || language === 'off') return;
+  readerTranslatePrefetchTimer = window.setTimeout(() => {
+    const nextPage = pageNumber + 1;
+    if (nextPage < 1 || nextPage > pdf.numPages) return;
+    // The next page's text is already warmed by schedulePrefetch, so this normally resolves
+    // straight from the cache and costs only the translate request itself.
+    getProcessedPage(pdf, bookId, nextPage, { isCurrent: () => true })
+      .then(result => { if (result?.text) return translateReaderText(result.text, language, { bookId, page: nextPage }); })
+      .catch(() => {});
+  }, 450);
+}
+
+// A word tapped on a translated page is written in Urdu or Hindi, and none of the
+// dictionaries can be asked about that: every source is headed by an English word. The
+// tapped word is identified in English here and that headword is what the rest of the
+// dictionary path then looks up. An empty answer is cached too, so a word with no English
+// equivalent isn't asked about again on every tap.
+const readerWordCache = new Map();
+
+async function bridgeReaderWord(word, context, language) {
+  const cacheKey = `${language}:${word}`;
+  const cached = readerWordCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const { data: { session } } = await supabase.auth.getSession();
+  const response = await fetch(apiUrl('/api/reader-translate'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
+    body: JSON.stringify({ mode: 'word', word, context, language })
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.error || `Could not look up this word (HTTP ${response.status}).`);
+  const english = String(payload?.word || '').trim();
+  if (readerWordCache.size >= 120) readerWordCache.delete(readerWordCache.keys().next().value);
+  readerWordCache.set(cacheKey, english);
+  return english;
+}
+
 // Extracted (and AI-cleaned) page text is cached per book and page for the session,
 // so flipping back to a page shows it instantly instead of OCR'ing and cleaning again.
 const readerPageCache = new Map();
@@ -779,6 +1029,17 @@ function readableSurfaceFor(node) {
   if (!node) return null;
   const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
   return element?.closest?.('.reader-text, .reader-pdf-text-layer') || null;
+}
+
+// The text a tapped word sits in, taken from the same text node, so a word tapped on a
+// translated page can be identified in English with the sentence around it for context.
+function sentenceAroundRange(range) {
+  const node = range?.startContainer;
+  if (!node || node.nodeType !== Node.TEXT_NODE) return '';
+  const text = node.textContent || '';
+  const start = Math.max(0, range.startOffset - 160);
+  const end = Math.min(text.length, range.endOffset + 160);
+  return text.slice(start, end).trim();
 }
 
 // Resolves the text node and offset under a viewport point. The standard
@@ -1226,6 +1487,19 @@ function ReaderTextBlocks({ text }) {
     if (block.type === 'page') return <div key={index} className="reader-block-pagenumber">{block.text}</div>;
     return <p key={index} className="reader-block-paragraph">{block.text}</p>;
   });
+}
+
+// Fills the reading surface while the page is still being produced — OCR, cleanup or
+// translation — so a slow page reads as work in progress rather than a frozen page.
+function ReaderLoading({ label, lang }) {
+  return <div className="reader-loading" role="status"><span className="reader-loading-spinner" aria-hidden="true" /><span className="reader-loading-label" lang={lang}>{label}</span></div>;
+}
+
+// Some pages never arrive: a scan OCR cannot read, a page with no text at all, a translation
+// that failed. They get the same centred, faded-in treatment as the loading block, so a
+// failure reads as part of the reader instead of a stray line of text.
+function ReaderNotice({ text, detail, action, lang }) {
+  return <div className="reader-notice"><p className="reader-notice-text" lang={lang}>{text}</p>{detail ? <p className="reader-notice-detail" lang={lang}>{detail}</p> : null}{action}</div>;
 }
 
 function PdfCanvasPage({ pdf, pageNumber, zoom, tone, onRendered, scrollMemory, decorateLayer, decorateData }) {
@@ -1793,6 +2067,21 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const scrubTextTimerRef = useRef(0);
   const scrubLiveRef = useRef(1);
   const [pageText, setPageText] = useState('');
+  // Reading mode can show the page translated into Urdu or Hindi; 'off' shows the original.
+  const [readerTranslateLang, setReaderTranslateLang] = useState('off');
+  const [translatedText, setTranslatedText] = useState('');
+  const [translateStatus, setTranslateStatus] = useState('');
+  // Why the last translation attempt failed, straight from the server, so the reader
+  // shows the real reason instead of a generic "could not translate" line.
+  const [translateError, setTranslateError] = useState('');
+  // Bumped by the retry button on a failed notice. Nothing else changes when the reader asks
+  // again — same page, same language — so this is what re-runs the translation effect.
+  const [translateAttempt, setTranslateAttempt] = useState(0);
+  const translateRequestIdRef = useRef(0);
+  // The dictionary gestures run from listeners registered in effects, so they read the live
+  // translation state from refs instead of a stale render closure.
+  const readerTranslateLangRef = useRef('off');
+  const readerTranslateActiveRef = useRef(false);
   const [ocrStatus, setOcrStatus] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -2120,7 +2409,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         const currentText = currentSelection?.toString().trim();
         const currentRange = currentSelection?.rangeCount ? currentSelection.getRangeAt(0) : null;
         if (!currentText || !currentRange || !readableSurfaceFor(currentRange.commonAncestorContainer)) return;
-        showWordDefinition(currentText, currentRange.getBoundingClientRect());
+        showWordDefinition(currentText, currentRange.getBoundingClientRect(), { context: sentenceAroundRange(currentRange) });
       }, 180);
     };
     document.addEventListener('selectionchange', updateForSelection);
@@ -2975,6 +3264,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     highlightRangeRef.current = null;
     setHighlightMode(next);
     if (next) {
+      // Highlights are stored against the original page text, so arming highlight mode
+      // drops any active translation and works on the original.
+      setReaderTranslateLang('off');
       // An open dictionary card listens for pointer/scroll events and collapses
       // selections when they fire — it must not survive into highlight mode.
       closeReaderDictionary();
@@ -3015,25 +3307,99 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }, []);
 
   const pageHighlights = useMemo(() => highlights.filter(item => item.page === pageNumber), [highlights, pageNumber]);
+  // Saved highlights and word lookups are anchored to the original page text, so while a
+  // translation is showing they are left alone rather than mapped onto translated text.
+  const readerTranslateActive = readerMode === 'text' && readerTranslateLang !== 'off';
+  // The reading surface speaks the language the reader picked; with "Original" it stays English.
+  const readerMessages = READER_SURFACE_MESSAGES[readerTranslateLang] || READER_SURFACE_MESSAGES.off;
+  const readerMessageLang = readerTranslateLang === 'off' ? undefined : readerTranslateLang;
 
   // Reading mode owns its DOM through React, so highlights are applied as real marks
   // after each render of the page text.
   useLayoutEffect(() => {
-    if (readerMode !== 'text' || !documentHandle || !pageText) return;
+    if (readerMode !== 'text' || readerTranslateActive || !documentHandle || !pageText) return;
     const surface = readerDocumentRef.current?.querySelector('.reader-text');
     if (surface) applyReadingHighlights(surface, pageHighlights);
-  }, [readerMode, pageText, pageHighlights, documentHandle]);
+  }, [readerMode, readerTranslateActive, pageText, pageHighlights, documentHandle]);
 
   // Every Reading-mode page opens at the top — the previous page's scroll depth is
   // not carried over. The flip animation still originates from the reader's position
   // because animatePageFlip clones the live scroll offset.
   useLayoutEffect(() => {
-    if (readerMode !== 'text' || !documentHandle || !pageText) return;
+    if (readerMode !== 'text' || !documentHandle || (!pageText && !translatedText)) return;
     const surface = readerDocumentRef.current?.querySelector('.reader-text');
     // TEMP-DEBUG: remove after diagnosing bottom-flip shift
     if (surface) console.log('[flipdbg] reset', JSON.stringify({ was: surface.scrollTop, len: surface.textContent.length }));
     if (surface && surface.scrollTop !== 0) surface.scrollTop = 0;
-  }, [readerMode, pageText, documentHandle]);
+  }, [readerMode, pageText, translatedText, documentHandle]);
+
+  // Reading mode can show the current page in Urdu or Hindi. The cleaned page text is
+  // sent to Gemini once per language (and cached), then rendered with the same block
+  // styling as the original. Switching back to Original drops it without re-fetching.
+  useEffect(() => {
+    // Bumping the request id first invalidates any translation still in flight when the
+    // language is switched back to Original or the page changes.
+    const requestId = ++translateRequestIdRef.current;
+    if (readerMode !== 'text' || readerTranslateLang === 'off' || !pageText) {
+      // A prefetch queued by the page just left is dropped with it, so turning translation
+      // off (or leaving Reading mode) does not leave a stray request behind.
+      window.clearTimeout(readerTranslatePrefetchTimer);
+      setTranslatedText('');
+      setTranslateStatus('');
+      setTranslateError('');
+      return undefined;
+    }
+    // The page's own block prefixes (# heading, ## subheading, > page number) are sent
+    // too, so the translated page keeps its headings and layout.
+    const source = pageText.trim().slice(0, MAX_PAGE_TEXT);
+    const cached = readerTranslateCache.get(`${readerTranslateLang}:${source}`);
+    if (cached !== undefined) {
+      setTranslatedText(cached);
+      setTranslateStatus('');
+      setTranslateError('');
+      scheduleTranslatePrefetch(pdfRef.current, activeBookIdRef.current, pageNumberRef.current, readerTranslateLang);
+      return undefined;
+    }
+    setTranslatedText('');
+    setTranslateStatus('translating');
+    setTranslateError('');
+    // The page this text came from is named here so the translation can be stored against it
+    // and handed back instantly the next time this page is opened.
+    translateReaderText(source, readerTranslateLang, { bookId: activeBookIdRef.current, page: pageNumberRef.current })
+      .then(result => {
+        if (translateRequestIdRef.current !== requestId) return;
+        setTranslatedText(result);
+        setTranslateStatus('');
+        // The reader is now reading a translated page, so the following page is translated
+        // while they read this one instead of after they turn to it. Nothing is started
+        // when this page failed, so a struggling model is not asked for a second page.
+        scheduleTranslatePrefetch(pdfRef.current, activeBookIdRef.current, pageNumberRef.current, readerTranslateLang);
+      })
+      .catch(error => {
+        if (translateRequestIdRef.current !== requestId) return;
+        setTranslatedText('');
+        setTranslateError(String(error?.message || ''));
+        setTranslateStatus('failed');
+      });
+    return undefined;
+  }, [readerMode, readerTranslateLang, pageText, translateAttempt]);
+
+  // The dictionary listeners read these, so they stay in step with the live translation.
+  useEffect(() => {
+    readerTranslateLangRef.current = readerTranslateLang;
+    readerTranslateActiveRef.current = readerMode === 'text' && readerTranslateLang !== 'off';
+  }, [readerMode, readerTranslateLang]);
+
+  // Every dictionary source is headed by an English word, so the useful set follows what the
+  // reader is reading: English → Urdu in Urdu, English → Hindi in Hindi, English → English in
+  // Original. A set that already contains a source for the new language is left alone, so a
+  // reader's own choice is only replaced when it could not answer in that language.
+  useEffect(() => {
+    const group = readerTranslateLang === 'ur' ? 'english-urdu' : readerTranslateLang === 'hi' ? 'english-hindi' : 'english-english';
+    const groupId = id => DICTIONARY_SOURCES.find(source => source.id === id)?.group;
+    const fallback = DICTIONARY_SOURCES.find(source => source.group === group)?.id || DEFAULT_DICTIONARY_SOURCE;
+    setDictionarySources(current => (current.some(id => groupId(id) === group) ? current : [fallback]));
+  }, [readerTranslateLang]);
 
   // The highlight menu closes on any tap outside it; taps inside keep it open so a
   // colour can be picked or the mark removed.
@@ -3276,6 +3642,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setSelectedId(''); setDocumentHandle(null); setPageText(''); setReaderConversation([]);
       resetHighlightState();
       window.clearTimeout(readerPrefetchTimer);
+      window.clearTimeout(readerTranslatePrefetchTimer);
       ocrRequestIdRef.current += 1;
       activeBookIdRef.current = '';
       releaseReaderDocument();
@@ -3322,6 +3689,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderAssistantError('');
     resetHighlightState();
     window.clearTimeout(readerPrefetchTimer);
+    window.clearTimeout(readerTranslatePrefetchTimer);
     ocrRequestIdRef.current += 1;
     activeBookIdRef.current = '';
     releaseReaderDocument();
@@ -3458,8 +3826,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   async function showWordDefinition(word, rect, options = {}) {
-    const normalizedWord = String(word || '').trim().replace(/^['’\-]+|['’\-]+$/g, '');
-    if (!normalizedWord || normalizedWord.length > 60) return;
+    const tappedWord = String(word || '').trim().replace(/^['’\-]+|['’\-]+$/g, '');
+    if (!tappedWord || tappedWord.length > 60) return;
     if (!options.keepMenu) setDictionaryMenuOpen(false);
     // The highlight menu and the dictionary card sit in the same spot, so the card takes
     // over: the colour picker must never linger on top of the definition.
@@ -3498,12 +3866,30 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       top = placeBelow ? rect.bottom + gap : rect.top - gap - maxHeight;
     }
     const requestId = ++dictionaryRequestIdRef.current;
-    const wordKey = normalizedWord.toLocaleLowerCase();
+    const context = String(options.context || '');
+    // On a translated page the tapped word is not English, so it is identified in English
+    // first and every source is then asked about that headword instead.
+    let lookupWord = String(options.englishWord || '').trim() || tappedWord;
+    if (!options.englishWord && readerTranslateActiveRef.current && !/^[A-Za-z]/.test(tappedWord)) {
+      setDictionaryLookup({ word: tappedWord, anchorRect: rect, position: { top, maxHeight, mobile: mobilePdfLookup }, results: [], context, bridging: true });
+      let english = '';
+      try {
+        english = await bridgeReaderWord(tappedWord, context, readerTranslateLangRef.current);
+      } catch { english = ''; }
+      if (requestId !== dictionaryRequestIdRef.current) return;
+      if (!english) {
+        setDictionaryLookup(current => (current ? { ...current, bridging: false, bridgeError: true } : current));
+        return;
+      }
+      lookupWord = english;
+    }
+    const bridged = lookupWord.toLocaleLowerCase() !== tappedWord.toLocaleLowerCase();
+    const wordKey = lookupWord.toLocaleLowerCase();
     const results = sources.map(source => {
       const cached = dictionaryCache.get(`${source.id}:${wordKey}`);
       return { sourceId: source.id, label: source.label, loading: !cached, error: '', ...(cached || {}) };
     });
-    setDictionaryLookup({ word: normalizedWord, anchorRect: rect, position: { top, maxHeight, mobile: mobilePdfLookup }, results });
+    setDictionaryLookup({ word: tappedWord, lookupWord, bridged, anchorRect: rect, position: { top, maxHeight, mobile: mobilePdfLookup }, results, context });
     const pending = sources.filter(source => !dictionaryCache.has(`${source.id}:${wordKey}`));
     if (!pending.length) return;
     const controller = new AbortController();
@@ -3512,7 +3898,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     // Fetch Merriam-Webster audio pronunciation for the word
     const audioKey = `merriam-audio:${wordKey}`;
     const audioPromise = !dictionaryCache.has(audioKey)
-      ? fetchMerriamWebster(normalizedWord, controller.signal)
+      ? fetchMerriamWebster(lookupWord, controller.signal)
           .then(result => {
             if (result?.audioUrl) {
               dictionaryCache.set(audioKey, { audioUrl: result.audioUrl });
@@ -3531,7 +3917,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     await Promise.allSettled([
       ...pending.map(async source => {
         try {
-          const value = await source.lookup(normalizedWord, controller.signal);
+          const value = await source.lookup(lookupWord, controller.signal);
           if (!value) { settle(source, { loading: false, error: `No definition found in ${source.label}.` }); return; }
           const result = { ...value, sourceId: source.id };
           dictionaryCache.set(`${source.id}:${wordKey}`, result);
@@ -3559,7 +3945,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     }
     setDictionarySources(next);
     const current = dictionaryLookup;
-    if (current?.word && current.anchorRect) showWordDefinition(current.word, current.anchorRect, { sourceIds: next, keepMenu: true });
+    if (current?.word && current.anchorRect) showWordDefinition(current.word, current.anchorRect, { sourceIds: next, keepMenu: true, context: current.context, englishWord: current.bridged ? current.lookupWord : '' });
   }
 
   // The list of dictionaries is rendered in a portal so the card's own scroll area
@@ -3621,14 +4007,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const selectedWord = selection?.toString().trim();
     const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
     if (selectedWord && !/\s/u.test(selectedWord) && selectedRange && readableSurfaceFor(selectedRange.commonAncestorContainer)) {
-      showWordDefinition(selectedWord, selectedRange.getBoundingClientRect());
+      showWordDefinition(selectedWord, selectedRange.getBoundingClientRect(), { context: sentenceAroundRange(selectedRange) });
       return;
     }
     const match = getWordAtPoint(x, y);
     if (match) {
       selection?.removeAllRanges();
       selection?.addRange(match.range);
-      showWordDefinition(match.word, match.rect);
+      showWordDefinition(match.word, match.rect, { context: sentenceAroundRange(match.range) });
     }
   }
 
@@ -4031,7 +4417,13 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       </>}
     </> : <>
       <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}${readerControlsOpen ? ' reader-controls-open' : ''}${assistantSheetOpen ? ' reader-sheet-open' : ''}${highlightMode ? ' reader-highlighting' : ''}`} ref={readerDocumentRef}>
-        <span className="reader-page-indicator" aria-live="polite" aria-label={`Page ${pageNumber} of ${documentHandle.pdf.numPages}`}>{pageNumber} / {documentHandle.pdf.numPages}</span>
+        <span className="reader-page-indicator" aria-live="polite" aria-label={readerTranslateActive ? readerMessage(readerTranslateLang, 'pageOf', pageNumber, documentHandle.pdf.numPages) : `Page ${pageNumber} of ${documentHandle.pdf.numPages}`}>{pageNumber} / {documentHandle.pdf.numPages}</span>
+        {/* A desktop reader has no swipe gesture, so the page is turned by clicking a chevron
+            in either margin. Hidden below 760px, where swiping already does this. */}
+        <div className="reader-page-turn" role="group" aria-label="Change page">
+          <button className="reader-page-turn-button" type="button" onClick={() => readPage(documentHandle.pdf, pageNumber - 1, true)} disabled={pageNumber <= 1} aria-label="Previous page" title="Previous page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button>
+          <button className="reader-page-turn-button" type="button" onClick={() => readPage(documentHandle.pdf, pageNumber + 1, true)} disabled={pageNumber >= documentHandle.pdf.numPages} aria-label="Next page" title="Next page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5 7 7-7 7"/></svg></button>
+        </div>
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
             <header className="reader-document-header">
@@ -4051,6 +4443,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                 <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF mode</button>
                 <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Reading Mode</button>
               </nav>
+              {readerMode === 'text' && <div className="reader-pdf-tone-picker reader-translate-picker" role="group" aria-label="Translate this page">
+                <span lang={readerMessageLang}>{readerMessages.translateLabel}</span>
+                <div>
+                  {READER_TRANSLATIONS.map(([code, label]) => <button key={code} type="button" lang={code === 'off' ? undefined : code} className={readerTranslateLang === code ? 'is-active' : ''} aria-pressed={readerTranslateLang === code} onClick={() => setReaderTranslateLang(code)}>{label}</button>)}
+                </div>
+              </div>}
               {readerMode === 'pdf' && <div className="reader-pdf-tone-picker reader-nav-picker" role="group" aria-label="PDF page navigation">
                 <span>Page navigation</span>
                 <div>
@@ -4079,9 +4477,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>
           {readerMode === 'pdf'
             ? <div key="pdf-viewer" className="reader-pdf-viewer" ref={readerPdfViewerRef} role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
-            : <div key="reader-text" className="reader-text" role="region" tabIndex={0} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls." aria-live="polite">{ocrStatus === 'loading' ? 'Reading this page…' : ocrStatus === 'running' ? 'This page looks like a scan. Running OCR to read its text…' : ocrStatus === 'cleaning' ? 'Cleaning up the extracted text…' : ocrStatus === 'failed' ? 'This page looks like a scan, but OCR could not read it.' : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : 'No selectable text was found on this page.'}</div>}
+            : <div key="reader-text" className={`reader-text${readerTranslateActive && readerTranslateLang === 'ur' ? ' is-rtl' : ''}`} role="region" tabIndex={0} dir={readerTranslateActive && readerTranslateLang === 'ur' ? 'rtl' : undefined} lang={readerTranslateActive ? readerTranslateLang : undefined} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label={readerTranslateActive ? readerMessage(readerTranslateLang, 'surfaceLabel') : 'Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.'} aria-live="polite">{ocrStatus === 'loading' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.reading} /> : ocrStatus === 'running' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.ocr} /> : ocrStatus === 'cleaning' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.cleaning} /> : ocrStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.ocrFailed} /> : readerTranslateActive && translateStatus === 'translating' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.translating} /> : readerTranslateActive && translateStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.translateFailed} detail={translateError} action={<button className="reader-notice-action" type="button" lang={readerMessageLang} onClick={event => { event.stopPropagation(); setTranslateAttempt(value => value + 1); }}>{readerMessages.retry}</button>} /> : readerTranslateActive ? (translatedText ? <ReaderTextBlocks key={`${readerTranslateLang}:${translatedText}`} text={translatedText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />) : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
+          {/* Reading mode is the only surface with a translation, so its switch sits directly
+              above the mode toggle and only exists while that mode is open. One tap steps on to
+              the next language. It is styled exactly like the mode toggle below it, so nothing on
+              the button itself says which language is showing — only the page does. */}
+          {readerMode === 'text' && <button className="reader-translate-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={() => setReaderTranslateLang(nextReaderTranslation(readerTranslateLang))} aria-label={readerMessages.translateSwitch} title={readerMessages.translateSwitch}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M3.8 12h16.4"/><path d="M12 3.8c2.4 2.7 2.4 13.7 0 16.4"/><path d="M12 3.8c-2.4 2.7-2.4 13.7 0 16.4"/></svg></button>}
           <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>
           <div className="reader-action-dock-inner">
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
@@ -4122,8 +4525,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       <header>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <h2>{dictionaryLookup.word}</h2>
+          {dictionaryLookup.bridged ? <p className="reader-dictionary-bridge" lang="en">{dictionaryLookup.lookupWord}</p> : null}
           <button type="button" className="reader-dictionary-audio" onClick={() => {
-            const wordKey = dictionaryLookup.word.toLocaleLowerCase();
+            const wordKey = (dictionaryLookup.lookupWord || dictionaryLookup.word).toLocaleLowerCase();
             const audioData = dictionaryCache.get(`merriam-audio:${wordKey}`);
             if (audioData?.audioUrl) {
               const audio = new Audio(audioData.audioUrl);
@@ -4137,7 +4541,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         <button type="button" className="reader-dictionary-close" aria-label="Close definition" onClick={closeReaderDictionary}>×</button>
       </header>
       <div className="reader-dictionary-results">
-        {(dictionaryLookup.results || []).map(entry => <section className="reader-dictionary-block" key={entry.sourceId}>
+        {dictionaryLookup.bridging ? <p role="status" lang={readerMessageLang}>{readerMessages.findingWord}</p>
+          : dictionaryLookup.bridgeError ? <p className="reader-dictionary-block-error" role="status" lang={readerMessageLang}>{readerMessages.wordNotFound}</p>
+          : (dictionaryLookup.results || []).map(entry => <section className="reader-dictionary-block" key={entry.sourceId}>
           {dictionaryLookup.results.length > 1 && <h3 className="reader-dictionary-block-source">{entry.label}</h3>}
           {entry.phonetic && <span className="reader-dictionary-block-phonetic">{entry.phonetic}</span>}
           {entry.loading ? <p role="status">Looking up definition…</p> : entry.error ? <p className="reader-dictionary-block-error" role="status">{entry.error}</p> : <>

@@ -2,8 +2,10 @@
 // Uses GEMINI_API_KEY first, then configured AI Gateway or Anthropic credentials as fallbacks.
 // Optional: GEMINI_MODEL (default below), ALLOWED_ORIGIN (the deployed site origin).
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite';
+// gemini-3.8-flash answers 429 "quota exceeded" on this key, so the lite model leads and the
+// larger one is only tried when the lite model cannot answer.
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash';
 const CLAUDE_MODEL = 'claude-haiku-5-5';
 const MAX_ARTICLE_CHARS = 9000; // shorter input = fewer tokens per minute used
 
@@ -332,7 +334,7 @@ export async function handleSummarize(req) {
   else if (lastFailure?.provider === 'Gemini' && [401, 403].includes(lastFailure.status)) {
     error = 'Gemini rejected the API key. Check GEMINI_API_KEY in Vercel, enable it for Production, and confirm its restrictions allow the Gemini API.';
   } else if (lastFailure?.provider === 'Gemini' && lastFailure.status === 404) {
-    error = 'Gemini could not find the configured model. Check GEMINI_MODEL in Vercel; the default is gemini-3.8-flash.';
+    error = 'Gemini could not find the configured model. Check GEMINI_MODEL in Vercel; the default is gemini-3.5-flash-lite.';
   } else if (lastFailure?.provider === 'Gemini' && lastFailure.status === 400) {
     error = 'Gemini rejected the request. Check the Vercel function logs for details.';
   } else if (lastFailure?.status) {

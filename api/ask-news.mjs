@@ -174,9 +174,11 @@ async function generateAnswer(question, stories, history = []) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw Object.assign(new Error('AI service is not configured.'), { status: 503 });
 
+  // gemini-3.8-flash answers 429 "quota exceeded" on this key, so the lite model leads and the
+  // larger one is only tried when the lite model cannot answer.
   const models = [...new Set([
-    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite'
+    process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash'
   ])];
   const system = [
     'You answer questions using a small set of recent news excerpts and research paper records for One News Hub.',

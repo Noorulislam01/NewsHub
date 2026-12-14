@@ -45,9 +45,12 @@ async function handle(request) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return json(503, { error: 'Gemini is not configured for text cleanup.' });
 
+  // gemini-3.8-flash answers 429 "quota exceeded" on this key, so leading with it made every
+  // page pay a failed attempt before the fallback did the work. The lite model leads, exactly
+  // as it does for page translation.
   const models = [...new Set([
-    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite'
+    process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash'
   ])];
   let lastStatus = 0;
   let lastReason = '';

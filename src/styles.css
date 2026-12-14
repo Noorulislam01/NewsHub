@@ -892,6 +892,28 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 /* Keep the page count on the reading surface, just below the reader toolbar. */
 .reader-page-indicator{position:fixed;top:calc(var(--reader-toolbar-height,104px) + 10px);right:clamp(12px,2vw,26px);z-index:235;margin:0;background:color-mix(in srgb,var(--surface) 94%,transparent);box-shadow:0 4px 14px rgba(0,0,0,.16);backdrop-filter:blur(10px);transition:opacity .2s ease}
 @media(max-width:760px){.reader-page-indicator{top:calc(var(--reader-toolbar-height,96px) + 8px);right:12px}}
+/* A desktop reader turns the page with a click rather than a swipe, so a chevron sits over
+   each margin of the reading column. The pair is spread across the viewport and the buttons
+   stay over the column's own padding, so no text is ever covered. Mobile keeps the swipe it
+   already had — there the chevrons are not shown at all. */
+.reader-page-turn{display:none}
+@media(min-width:761px){
+  .reader-page-turn{position:fixed;top:50%;left:clamp(10px,2vw,26px);right:clamp(10px,2vw,26px);z-index:230;margin:0;display:flex;justify-content:space-between;pointer-events:none;transform:translateY(-50%);transition:opacity .2s ease,visibility .2s ease}
+  .reader-page-turn-button{pointer-events:auto;width:44px;height:44px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:color-mix(in srgb,var(--surface) 88%,transparent);color:var(--ink);box-shadow:0 6px 18px rgba(0,0,0,.16);backdrop-filter:blur(10px);cursor:pointer;opacity:.6;transition:opacity .18s ease,background .18s ease,border-color .18s ease,transform .18s ease}
+  .reader-page-turn-button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .reader-page-turn-button:focus-visible{border-color:var(--accent);opacity:1}
+  .reader-page-turn-button:active{transform:scale(.94)}
+  .reader-page-turn-button:disabled{opacity:.22;cursor:default;box-shadow:none}
+  /* The chevrons belong to the rest of the chrome: they leave with it, and step aside while
+     the settings panel is open — the same rule the page pill follows. */
+  .reader-open-layout.reader-chrome-hidden .reader-page-turn,
+  .reader-open-layout.reader-controls-open .reader-page-turn{opacity:0;visibility:hidden;pointer-events:none}
+}
+@media(min-width:761px) and (hover:hover) and (pointer:fine){
+  .reader-page-turn-button:hover{opacity:1;background:var(--surface);border-color:var(--accent);transform:scale(1.06)}
+  .reader-page-turn-button:disabled:hover{background:color-mix(in srgb,var(--surface) 88%,transparent);border-color:var(--line);transform:none}
+}
+@media(min-width:761px) and (prefers-reduced-motion:reduce){.reader-page-turn,.reader-page-turn-button{transition:none}}
 @media(max-width:760px){.reader-back-button{min-width:40px;width:40px;height:40px;justify-content:center;padding:0;border-radius:50%;background:var(--surface);color:var(--accent)}.reader-back-button span{display:none}.reader-back-button svg{width:20px;height:20px}}
 .books-filter-field{display:grid;gap:7px;margin:0 0 14px;color:var(--ink);font:600 .86rem system-ui,sans-serif}
 .books-filter-field select{width:100%;min-height:46px;padding:10px 38px 10px 13px;border:1px solid var(--line);border-radius:11px;background-color:var(--bg);color:var(--ink);font:500 .9rem system-ui,sans-serif}
@@ -970,6 +992,9 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-dictionary-popover>header>div{flex:1 1 auto;min-width:0}
 .reader-dictionary-popover>header h2{margin:0;font-size:1.12rem;line-height:1.25;overflow-wrap:anywhere}
 .reader-dictionary-popover>header span{display:block;margin-top:3px;color:var(--mute);font-size:.82rem}
+/* A word tapped on a translated page is shown in its own script, with the English headword
+   the dictionaries were actually asked about beside it. */
+.reader-dictionary-popover>header .reader-dictionary-bridge{margin:0;color:var(--mute);font-size:.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .reader-dictionary-popover>header .reader-dictionary-close{flex:none;display:grid;place-items:center;width:30px;height:30px;margin:0;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--chip);color:var(--ink);font-size:1.2rem;line-height:1;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background-color .2s ease,border-color .2s ease,color .2s ease,transform .18s cubic-bezier(.22,.61,.36,1)}
 .reader-dictionary-popover>header .reader-dictionary-close:hover{border-color:var(--accent);color:var(--accent)}
 .reader-dictionary-popover>header .reader-dictionary-close:active{transform:scale(.86)}
@@ -1167,6 +1192,20 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 @media(prefers-reduced-motion:reduce){.reader-action-dock .reader-mode-toggle{transition:none}}
 @media(max-width:520px){.reader-action-dock .reader-mode-toggle{right:14px;bottom:calc(100% + 38px);width:52px;height:52px;min-width:52px}.reader-action-dock .reader-mode-toggle svg{width:24px;height:24px}}
 @media(max-width:420px){.reader-action-dock .reader-mode-toggle{width:50px;height:50px;min-width:50px}}
+/* Reading mode is the only surface with a translation, so its switch stacks directly above the
+   mode toggle and exists only while that mode is open. It wears the same resting, hover and press
+   styling as the toggle below it; the tooltip names the language the next tap reaches. */
+.reader-action-dock .reader-translate-toggle{position:absolute;right:18px;bottom:calc(100% + 110px);z-index:2;width:58px;height:58px;min-width:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--accent);box-shadow:0 6px 18px rgba(0,0,0,.18);cursor:pointer;-webkit-tap-highlight-color:transparent;appearance:none;outline:none;touch-action:manipulation;transition:transform .22s ease,opacity .22s ease,border-color .15s ease,background-color .15s ease,color .15s ease,box-shadow .15s ease}
+.reader-action-dock .reader-translate-toggle svg{width:21px;height:21px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.reader-action-dock .reader-translate-toggle:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--surface))}
+.reader-action-dock .reader-translate-toggle:active{transform:scale(.94)}
+.reader-action-dock .reader-translate-toggle:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent),0 6px 18px rgba(0,0,0,.18)}
+/* Disappear together with the heading, the page slider and the mode toggle. */
+.reader-open-layout.reader-chrome-hidden .reader-translate-toggle,
+.reader-open-layout.reader-sheet-open .reader-translate-toggle{opacity:0;pointer-events:none;transform:translateY(10px) scale(.96)}
+@media(prefers-reduced-motion:reduce){.reader-action-dock .reader-translate-toggle{transition:none}}
+@media(max-width:520px){.reader-action-dock .reader-translate-toggle{right:14px;bottom:calc(100% + 98px);width:52px;height:52px;min-width:52px}.reader-action-dock .reader-translate-toggle svg{width:19px;height:19px}}
+@media(max-width:420px){.reader-action-dock .reader-translate-toggle{width:50px;height:50px;min-width:50px;bottom:calc(100% + 96px)}}
 .reader-action-dock-inner{grid-template-columns:minmax(96px,.55fr) minmax(0,1.45fr);gap:8px 12px}
 .reader-action-dock-inner>.reader-summary-button{padding-right:6px;padding-left:6px}
 .reader-action-dock .reader-question-form{padding:6px}
@@ -1309,6 +1348,10 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-pdf-tone-picker>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 .reader-pdf-tone-picker:not(.reader-nav-picker)>div{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:760px){.reader-pdf-tone-picker:not(.reader-nav-picker)>div{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}.reader-pdf-tone-picker:not(.reader-nav-picker) button{gap:5px;padding:6px 4px;font-size:.7rem}.reader-pdf-tone-picker:not(.reader-nav-picker) button i{width:12px;height:12px}}
+.reader-pdf-tone-picker:not(.reader-nav-picker).reader-translate-picker>div{grid-template-columns:repeat(3,minmax(0,1fr))}
+/* The Translate label becomes the chosen language, and a short Urdu word still needs the
+   Nastaliq face the reader body uses or it is rendered in a fallback of the wrong shape. */
+.reader-translate-picker>span:lang(ur){font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic','Jameel Noori Nastaleeq','Segoe UI',system-ui,sans-serif;line-height:1.9}
 .reader-pdf-tone-picker button{min-width:0;min-height:38px;display:flex;align-items:center;justify-content:center;gap:7px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--chip);color:var(--ink);font:600 .78rem/1 var(--app-font-ui);cursor:pointer}
 .reader-pdf-tone-picker button.is-active{border-color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 36%,transparent)}
 .reader-pdf-tone-picker button i{width:14px;height:14px;flex:none;border:1px solid color-mix(in srgb,var(--ink) 28%,transparent);border-radius:50%}
@@ -1378,6 +1421,42 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-text .reader-block-heading:first-child,.reader-text .reader-block-subheading:first-child{margin-top:0}
 .reader-text .reader-block-pagenumber{margin:1.3em 0;font-size:.76em;font-weight:500;letter-spacing:.08em;text-align:center;opacity:.7}
 .reader-text .reader-block-pagenumber:first-child{margin-top:0}
+/* Urdu translation reads right-to-left in a script with deeper descenders, so the whole
+   translated page switches direction and gets more line height than Latin text. */
+.reader-text.is-rtl{font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic','Jameel Noori Nastaleeq','Segoe UI',system-ui,sans-serif;text-align:right;line-height:2.15}
+.reader-text.is-rtl .reader-block-heading,.reader-text.is-rtl .reader-block-subheading{line-height:1.7}
+.reader-text.is-rtl .reader-block-pagenumber{text-align:center}
+/* While a page is being read, cleaned up or translated the surface holds nothing but this
+   block, so it fills the reading area and keeps the spinner in the middle of the page. */
+.reader-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;min-height:min(100%,70vh);text-align:center;font:500 .95rem var(--app-font-ui);color:var(--mute);animation:reader-loading-in .22s ease-out both}
+.reader-loading-spinner{width:36px;height:36px;border:3px solid color-mix(in srgb,var(--accent) 20%,var(--line));border-top-color:var(--accent);border-radius:50%;animation:reader-library-spin .8s linear infinite}
+.reader-loading-label{max-width:42ch;color:var(--ink);font-weight:600}
+/* A page that cannot be produced at all gets the loading block's centred, faded-in
+   placement, so a failure is not a stray line at the top of an otherwise empty page. */
+.reader-notice{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:min(100%,70vh);text-align:center;animation:reader-loading-in .22s ease-out both}
+.reader-notice-text{margin:0;max-width:46ch;color:var(--ink);font:600 .95rem/1.5 var(--app-font-ui)}
+.reader-notice-detail{margin:0;max-width:46ch;color:var(--mute);font:500 .78rem/1.5 var(--app-font-ui)}
+/* The in-progress message is written in the language being translated to, so it needs the
+   same Urdu face the translated page uses instead of the Latin UI stack. */
+.reader-loading-label:lang(ur),
+.reader-notice-text:lang(ur),
+.reader-notice-detail:lang(ur){font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic','Jameel Noori Nastaleeq','Segoe UI',system-ui,sans-serif;line-height:2;font-size:1.05rem}
+.reader-loading-label:lang(hi),
+.reader-notice-text:lang(hi),
+.reader-notice-detail:lang(hi){font-family:'Noto Sans Devanagari','Nirmala UI','Mangal',var(--app-font-ui);line-height:1.8;font-size:1.05rem}
+/* The reason line stays visibly smaller than the message above it. */
+.reader-notice-detail:lang(ur),
+.reader-notice-detail:lang(hi){font-size:.9rem;line-height:1.9}
+/* A failed translation is usually a busy model rather than a broken page, so the reader is
+   offered the same page again instead of only being told it failed. */
+.reader-notice-action{margin-top:4px;padding:9px 20px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:650 .85rem/1 var(--app-font-ui);cursor:pointer;-webkit-tap-highlight-color:transparent;appearance:none;transition:border-color .15s ease,color .15s ease,transform .15s ease}
+.reader-notice-action:hover{border-color:var(--accent);color:var(--accent)}
+.reader-notice-action:active{transform:scale(.97)}
+.reader-notice-action:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent)}
+.reader-notice-action:lang(ur){font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic','Jameel Noori Nastaleeq','Segoe UI',system-ui,sans-serif;line-height:1.6}
+.reader-notice-action:lang(hi){font-family:'Noto Sans Devanagari','Nirmala UI','Mangal',var(--app-font-ui);line-height:1.6}
+@keyframes reader-loading-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.reader-loading,.reader-notice{animation:none}.reader-loading-spinner{animation-duration:1.8s}}
 /* The floating PDF/Reading-mode switch floats a little above the ask dock, so while the
    page-summary / Ask Gemini sheet is open it would rise up and sit over the result text.
    Fade it away with the rest of the chrome until the sheet is closed; the dock itself stays
