@@ -1043,7 +1043,7 @@ const READER_SURFACE_MESSAGES = {
     retry: 'Try again',
     // Announced, not drawn: the label of the reading surface and of the page counter. Both
     // follow the translated page so a screen reader is not left speaking English over Urdu.
-    surfaceLabel: 'Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.',
+    surfaceLabel: 'Readable page text. Long-press a word to see its definition. Tap to hide or show reader controls.',
     pageOf: (page, total) => `Page ${page} of ${total}`,
     wordNotFound: 'This word has no English equivalent to look up. Switch back to Original to look up the English word.'
   },
@@ -1061,7 +1061,7 @@ const READER_SURFACE_MESSAGES = {
     networkFailed: 'ترجمے کی سروس تک رسائی نہیں ہو سکی۔ اپنا انٹرنیٹ دیکھیں اور دوبارہ کوشش کریں۔',
     statusFailed: status => `اس صفحے کا ترجمہ نہیں ہو سکا (HTTP ${status})۔ براہِ کرم دوبارہ کوشش کریں۔`,
     retry: 'دوبارہ کوشش کریں',
-    surfaceLabel: 'پڑھنے کے قابل صفحے کا متن۔ کسی لفظ کا مطلب دیکھنے کے لیے اسے دبائے رکھیں یا دو بار دبائیں۔ صفحے بدلنے کے لیے بائیں یا دائیں سوائپ کریں۔ ریڈر کنٹرول چھپانے یا دکھانے کے لیے ٹیپ کریں۔',
+    surfaceLabel: 'پڑھنے کے قابل صفحے کا متن۔ کسی لفظ کا مطلب دیکھنے کے لیے اسے دبائے رکھیں۔ ریڈر کنٹرول چھپانے یا دکھانے کے لیے ٹیپ کریں۔',
     pageOf: (page, total) => `صفحہ ${page} از ${total}`,
     wordNotFound: 'اس لفظ کا کوئی انگریزی متبادل نہیں ملا۔ انگریزی لفظ دیکھنے کے لیے Original پر واپس جائیں۔'
   },
@@ -1079,7 +1079,7 @@ const READER_SURFACE_MESSAGES = {
     networkFailed: 'अनुवाद सेवा तक नहीं पहुँचा जा सका। अपना इंटरनेट देखें और दोबारा कोशिश करें।',
     statusFailed: status => `इस पृष्ठ का अनुवाद नहीं हो सका (HTTP ${status})। कृपया दोबारा कोशिश करें।`,
     retry: 'दोबारा कोशिश करें',
-    surfaceLabel: 'पढ़ने योग्य पृष्ठ टेक्स्ट। किसी शब्द का अर्थ देखने के लिए उसे दबाकर रखें या दो बार दबाएँ। पृष्ठ बदलने के लिए बाएँ या दाएँ स्वाइप करें। रीडर कंट्रोल छिपाने या दिखाने के लिए टैप करें।',
+    surfaceLabel: 'पढ़ने योग्य पृष्ठ टेक्स्ट। किसी शब्द का अर्थ देखने के लिए उसे दबाकर रखें। रीडर कंट्रोल छिपाने या दिखाने के लिए टैप करें।',
     pageOf: (page, total) => `पृष्ठ ${page} / ${total}`,
     wordNotFound: 'इस शब्द का कोई अंग्रेज़ी समतुल्य नहीं मिला। अंग्रेज़ी शब्द देखने के लिए Original पर वापस जाएँ।'
   }
@@ -2527,6 +2527,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const readerPinchRef = useRef(null);
   const readerPdfViewerRef = useRef(null);
   const readerLastTapRef = useRef(null);
+  const readerChromeToggleTimerRef = useRef(null);
   const dictionaryLongPressTimerRef = useRef(null);
   const dictionarySelectionTimerRef = useRef(null);
   const dictionaryPointerSelectionRef = useRef(null);
@@ -2612,6 +2613,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     readerPageFlipRef.current?.cancel?.();
     if (scrubRafRef.current) window.cancelAnimationFrame(scrubRafRef.current);
     window.clearTimeout(scrubTextTimerRef.current);
+    window.clearTimeout(readerChromeToggleTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -4524,12 +4526,62 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (isQuickRepeat) {
       readerLastTapRef.current = null;
       ignoreReaderClickUntilRef.current = now + 500;
-      lookupWordAtPoint(event.clientX, event.clientY);
+      // Cancel pending chrome toggle since this is a double-tap
+      window.clearTimeout(readerChromeToggleTimerRef.current);
+      readerChromeToggleTimerRef.current = null;
+      // Double-tap zoom only for PDF mode, anchored at tap position
+      if (readerMode === 'pdf') {
+        // Calculate focus point for zoom anchoring
+        let focus = null;
+        const viewer = readerPdfViewerRef.current;
+        const stage = viewer?.querySelector('.reader-pdf-stage');
+        const frame = stage?.querySelector('.reader-pdf-page-frame');
+        const scroller = viewer?.querySelector('.reader-pdf-scroll');
+        if (stage && frame) {
+          const stageRect = stage.getBoundingClientRect();
+          const frameRect = frame.getBoundingClientRect();
+          if (frameRect.width > 0 && frameRect.height > 0) {
+            const clamp = value => Math.min(1, Math.max(0, value));
+            const focusX = clamp((event.clientX - frameRect.left) / frameRect.width);
+            const focusY = clamp((event.clientY - frameRect.top) / frameRect.height);
+            focus = { x: focusX, y: focusY, offsetX: event.clientX - stageRect.left, offsetY: event.clientY - stageRect.top };
+          }
+        } else if (scroller) {
+          const scrollerRect = scroller.getBoundingClientRect();
+          const pages = scroller.querySelectorAll('.reader-pdf-scroll-page');
+          let pageEl = document.elementFromPoint?.(event.clientX, event.clientY)?.closest?.('.reader-pdf-scroll-page') || null;
+          if (!pageEl && pages.length) {
+            const uniform = scroller.scrollHeight / pages.length || 1;
+            const index = Math.max(0, Math.min(pages.length - 1, Math.floor((scroller.scrollTop + (event.clientY - scrollerRect.top)) / uniform)));
+            pageEl = pages[index];
+          }
+          const pageRect = pageEl?.getBoundingClientRect();
+          if (pageRect && pageRect.width > 0 && pageRect.height > 0) {
+            const clamp = value => Math.min(1, Math.max(0, value));
+            const focusX = clamp((event.clientX - pageRect.left) / pageRect.width);
+            const focusY = clamp((event.clientY - pageRect.top) / pageRect.height);
+            focus = { x: focusX, y: focusY, offsetX: event.clientX - scrollerRect.left, offsetY: event.clientY - scrollerRect.top, page: Number(pageEl.dataset.page) || 1 };
+          }
+        }
+        
+        if (pdfZoom >= PDF_MAX_ZOOM - 0.01) {
+          if (focus) pdfViewMemoryRef.current = { zoom: 1, focus };
+          setPdfZoom(1);
+        } else {
+          if (focus) pdfViewMemoryRef.current = { zoom: PDF_MAX_ZOOM, focus };
+          setPdfZoom(PDF_MAX_ZOOM);
+        }
+      }
       return;
     }
     if (window.getSelection?.()?.toString()) return;
     readerLastTapRef.current = { x: event.clientX, y: event.clientY, time: now };
-    toggleReaderChrome();
+    // Delay chrome toggle to see if this is part of a double-tap
+    window.clearTimeout(readerChromeToggleTimerRef.current);
+    readerChromeToggleTimerRef.current = window.setTimeout(() => {
+      toggleReaderChrome();
+      readerChromeToggleTimerRef.current = null;
+    }, 300);
   }
 
   // Rendering a fresh PDF canvas for every touchmove is far too slow to keep up with the
@@ -4611,6 +4663,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (readerMode === 'pdf' && event.touches.length === 2) { beginReaderPinch(event); return; }
     handleReaderTouchStart(event);
     window.clearTimeout(dictionaryLongPressTimerRef.current);
+    window.clearTimeout(readerChromeToggleTimerRef.current);
     if (event.touches.length !== 1) return;
     const touch = event.touches[0];
     const point = { x: touch.clientX, y: touch.clientY };
@@ -4637,7 +4690,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const start = readerTouchStartRef.current;
     const touch = event.touches[0];
     if (!start || !touch) return;
-    if (Math.abs(touch.clientX - start.x) > 10 || Math.abs(touch.clientY - start.y) > 10) window.clearTimeout(dictionaryLongPressTimerRef.current);
+    if (Math.abs(touch.clientX - start.x) > 10 || Math.abs(touch.clientY - start.y) > 10) {
+      window.clearTimeout(dictionaryLongPressTimerRef.current);
+      window.clearTimeout(readerChromeToggleTimerRef.current);
+    }
   }
 
   function handleReadableContextMenu(event) {
@@ -4655,6 +4711,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   function handleReaderTouchEnd(event) {
     window.clearTimeout(dictionaryLongPressTimerRef.current);
     dictionaryLongPressTimerRef.current = null;
+    window.clearTimeout(readerChromeToggleTimerRef.current);
     // The fingers have lifted, so the stretched page is handed over to a real render at the
     // zoom the gesture ended on. The transform is dropped in the same tick as the zoom so
     // the page never shows both at once.
@@ -4896,8 +4953,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </section>}
           </div>
           {(readerMode === 'pdf' && !documentHandle?.epub)
-            ? <div key="pdf-viewer" className="reader-pdf-viewer" ref={readerPdfViewerRef} role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
-            : <div key="reader-text" className={`reader-text${readerTranslateActive && readerTranslateLang === 'ur' ? ' is-rtl' : ''}`} role="region" tabIndex={0} dir={readerTranslateActive && readerTranslateLang === 'ur' ? 'rtl' : undefined} lang={readerTranslateActive ? readerTranslateLang : undefined} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label={readerTranslateActive ? readerMessage(readerTranslateLang, 'surfaceLabel') : 'Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.'} aria-live="polite">{ocrStatus === 'loading' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.reading} /> : ocrStatus === 'running' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.ocr} /> : ocrStatus === 'cleaning' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.cleaning} /> : ocrStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.ocrFailed} /> : readerTranslateActive && translateStatus === 'translating' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.translating} /> : readerTranslateActive && translateStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.translateFailed} detail={translateError} action={<button className="reader-notice-action" type="button" lang={readerMessageLang} onClick={event => { event.stopPropagation(); setTranslateAttempt(value => value + 1); }}>{readerMessages.retry}</button>} /> : readerTranslateActive ? (translatedText ? <ReaderTextBlocks key={`${readerTranslateLang}:${translatedText}`} text={translatedText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />) : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />}</div>}
+            ? <div key="pdf-viewer" className="reader-pdf-viewer" ref={readerPdfViewerRef} role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); window.clearTimeout(readerChromeToggleTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press selectable text to see its definition. Double-tap to zoom in or out from that position. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
+            : <div key="reader-text" className={`reader-text${readerTranslateActive && readerTranslateLang === 'ur' ? ' is-rtl' : ''}`} role="region" tabIndex={0} dir={readerTranslateActive && readerTranslateLang === 'ur' ? 'rtl' : undefined} lang={readerTranslateActive ? readerTranslateLang : undefined} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); window.clearTimeout(readerChromeToggleTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label={readerTranslateActive ? readerMessage(readerTranslateLang, 'surfaceLabel') : 'Readable page text. Long-press a word to see its definition. Tap to hide or show reader controls.'} aria-live="polite">{ocrStatus === 'loading' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.reading} /> : ocrStatus === 'running' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.ocr} /> : ocrStatus === 'cleaning' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.cleaning} /> : ocrStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.ocrFailed} /> : readerTranslateActive && translateStatus === 'translating' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.translating} /> : readerTranslateActive && translateStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.translateFailed} detail={translateError} action={<button className="reader-notice-action" type="button" lang={readerMessageLang} onClick={event => { event.stopPropagation(); setTranslateAttempt(value => value + 1); }}>{readerMessages.retry}</button>} /> : readerTranslateActive ? (translatedText ? <ReaderTextBlocks key={`${readerTranslateLang}:${translatedText}`} text={translatedText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />) : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />}</div>}
         </article>
         <section className="reader-action-dock" aria-label="Book actions">
           {/* Reading mode is the only surface with a translation, so its switch sits directly
