@@ -674,7 +674,7 @@ async function cleanUpPageText(text) {
 // The EPUB is parsed and its text extracted into chapters/pages for the reader.
 
 const EPUB_PAGE_CACHE = new Map();
-const EPUB_PAGE_SIZE = 3500; // Characters per "page" in reading mode
+const EPUB_PAGE_SIZE = 2000; // Characters per "page" in reading mode (half of original 3500)
 
 async function parseEpubFile(file) {
   const arrayBuffer = await file.arrayBuffer();
@@ -717,35 +717,101 @@ async function extractEpubText(book) {
         let text = '';
         const body = doc.body;
         if (body) {
-          // Process child nodes to preserve headings and paragraph breaks
-          for (const node of body.childNodes) {
+          // Recursively process all elements to find headings and content
+          function processNode(node) {
             if (node.nodeType === Node.TEXT_NODE) {
               const trimmed = node.textContent.trim();
               if (trimmed) text += trimmed + '\n\n';
-            } else if (node.nodeType === Node.ELEMENT_NODE) {
-              const tagName = node.tagName.toLowerCase();
-              const content = node.textContent.trim();
-              if (!content) continue;
-              
-              // Headings get special formatting
-              if (tagName === 'h1' || tagName === 'h2' || tagName === 'h3' || tagName === 'h4' || tagName === 'h5' || tagName === 'h6') {
-                text += `\n\n# ${content}\n\n`;
-              } else if (tagName === 'p') {
-                text += content + '\n\n';
-              } else if (tagName === 'li') {
-                text += '• ' + content + '\n';
-              } else if (tagName === 'ul' || tagName === 'ol') {
-                // Lists are handled by their li children
-                continue;
-              } else {
-                // Other elements - just add their text
-                text += content + '\n\n';
-              }
+              return;
             }
+            
+            if (node.nodeType !== Node.ELEMENT_NODE) return;
+            
+            const tagName = node.tagName.toLowerCase();
+            const content = node.textContent.trim();
+            if (!content) return;
+            
+            // Skip script and style elements
+            if (tagName === 'script' || tagName === 'style') return;
+            
+            // Headings get special formatting - preserve heading level
+            if (tagName === 'h1' || tagName === 'h2' || tagName === 'h3' || tagName === 'h4' || tagName === 'h5' || tagName === 'h6') {
+              const level = parseInt(tagName[1]);
+              const hashes = '#'.repeat(Math.min(level, 6));
+              text += `\n\n${hashes} ${content}\n\n`;
+              return;
+            }
+            
+            // Check for elements that might contain chapter titles
+            // Common patterns: elements with class containing 'title', 'chapter', 'heading'
+            const className = (node.className || '').toLowerCase();
+            const id = (node.id || '').toLowerCase();
+            const isTitleElement = className.includes('title') || className.includes('chapter') || className.includes('heading') || 
+                                   id.includes('title') || id.includes('chapter') || id.includes('heading');
+            
+            // If this looks like a title element and has significant text, treat as heading
+            if (isTitleElement && content.length < 200) {
+              text += `\n\n# ${content}\n\n`;
+              return;
+            }
+            
+            // Paragraphs
+            if (tagName === 'p') {
+              text += content + '\n\n';
+              return;
+            }
+            
+            // List items
+            if (tagName === 'li') {
+              text += '• ' + content + '\n';
+              return;
+            }
+            
+            // Skip list containers (ul, ol) - their li children will be processed
+            if (tagName === 'ul' || tagName === 'ol') {
+              for (const child of node.childNodes) {
+                processNode(child);
+              }
+              return;
+            }
+            
+            // For other elements, recursively process children
+            // This handles nested divs, sections, articles, etc.
+            if (node.childNodes.length > 0) {
+              for (const child of node.childNodes) {
+                processNode(child);
+              }
+            } else {
+              // Leaf element with text content
+              text += content + '\n\n';
+            }
+          }
+          
+          // Start processing from body
+          for (const child of body.childNodes) {
+            processNode(child);
           }
         }
         
         text = text.trim();
+        
+        // If we have a section title and it's not already in the text, add it as a heading
+        // But check if the first heading in the text is similar to the section title
+        if (section.title && section.title.trim()) {
+          const firstHeadingMatch = text.match(/^#+\s*(.+)$/m);
+          const firstHeading = firstHeadingMatch ? firstHeadingMatch[1].trim() : '';
+          
+          // If the first heading is very different from the section title, prepend the section title
+          const titlesAreSimilar = firstHeading && (
+            firstHeading.toLowerCase().includes(section.title.toLowerCase()) ||
+            section.title.toLowerCase().includes(firstHeading.toLowerCase()) ||
+            firstHeading.replace(/\d+/g, '').trim() === section.title.replace(/\d+/g, '').trim()
+          );
+          
+          if (!titlesAreSimilar && !text.toLowerCase().includes(section.title.toLowerCase())) {
+            text = `# ${section.title}\n\n${text}`;
+          }
+        }
         
         if (text) {
           sections.push({
@@ -1220,7 +1286,9 @@ function parseReaderBlocks(text) {
     if (!line) { flush(); continue; }
     if (line[0] === '#') {
       flush();
-      blocks.push({ type: line[1] === '#' ? 'h2' : 'h1', text: line.replace(/^#+\s*/, '').trim() });
+      const hashCount = line.match(/^#+/)[0].length;
+      const type = hashCount === 1 ? 'h1' : hashCount === 2 ? 'h2' : 'h3';
+      blocks.push({ type, text: line.replace(/^#+\s*/, '').trim() });
       continue;
     }
     if (line[0] === '>') {
@@ -1705,6 +1773,7 @@ function ReaderTextBlocks({ text }) {
   return blocks.map((block, index) => {
     if (block.type === 'h1') return <h1 key={index} className="reader-block-heading">{block.text}</h1>;
     if (block.type === 'h2') return <h2 key={index} className="reader-block-subheading">{block.text}</h2>;
+    if (block.type === 'h3') return <h3 key={index} className="reader-block-subsubheading">{block.text}</h3>;
     if (block.type === 'page') return <div key={index} className="reader-block-pagenumber">{block.text}</div>;
     if (block.type === 'li') return <p key={index} className="reader-block-list-item">{block.text}</p>;
     return <p key={index} className="reader-block-paragraph">{block.text}</p>;
