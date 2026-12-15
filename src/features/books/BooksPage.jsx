@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import ePub from 'epubjs';
 import { supabase } from '../../shared/supabase/client.js';
 import { apiUrl } from '../../shared/apiBase.js';
 
@@ -83,7 +84,7 @@ export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
 const PINNED_FOLDERS_STORAGE_KEY = 'onh_book_pinned_folders_v1';
 const MAX_PINNED_FOLDERS = 3;
-const BOOK_LIST_COLUMNS = 'id,title,storage_path,file_size,page_count,created_at';
+const BOOK_LIST_COLUMNS = 'id,title,storage_path,file_size,page_count,created_at,format';
 // The bookmark column is requested first so its value loads with the bookshelf; if the
 // bookmark migration has not run yet the selection is retried without it (see loadBooks).
 const BOOK_LIST_COLUMNS_WITH_BOOKMARK = `${BOOK_LIST_COLUMNS},bookmark_page`;
@@ -668,6 +669,220 @@ async function cleanUpPageText(text) {
   return cleaned;
 }
 
+// ---------- EPUB support ----------
+// EPUB books are text-based and open in Reading mode by default.
+// The EPUB is parsed and its text extracted into chapters/pages for the reader.
+
+const EPUB_PAGE_CACHE = new Map();
+const EPUB_PAGE_SIZE = 3500; // Characters per "page" in reading mode
+
+async function parseEpubFile(file) {
+  const arrayBuffer = await file.arrayBuffer();
+  const book = ePub(arrayBuffer);
+  await book.ready;
+  return book;
+}
+
+async function extractEpubText(book) {
+  const sections = [];
+  const spine = await book.loaded.spine;
+
+  for (let i = 0; i < spine.items.length; i++) {
+    const section = spine.items[i];
+    try {
+      // Load the section's content
+      const content = await book.load(section.href);
+      let html = '';
+
+      // Handle different return types from epub.js
+      if (typeof content === 'string') {
+        html = content;
+      } else if (content && content.body) {
+        // Content is an HTMLDocument object
+        html = content.body.innerHTML || content.body.textContent || '';
+      } else if (content && typeof content.toString === 'function') {
+        // Try to convert to string
+        const contentStr = content.toString();
+        if (contentStr !== '[object HTMLDocument]') {
+          html = contentStr;
+        }
+      }
+
+      if (html && html.trim()) {
+        // Parse HTML to preserve structure (headings, paragraphs, lists)
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(html, 'text/html');
+        
+        // Extract text with structure preserved
+        let text = '';
+        const body = doc.body;
+        if (body) {
+          // Process child nodes to preserve headings and paragraph breaks
+          for (const node of body.childNodes) {
+            if (node.nodeType === Node.TEXT_NODE) {
+              const trimmed = node.textContent.trim();
+              if (trimmed) text += trimmed + '\n\n';
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+              const tagName = node.tagName.toLowerCase();
+              const content = node.textContent.trim();
+              if (!content) continue;
+              
+              // Headings get special formatting
+              if (tagName === 'h1' || tagName === 'h2' || tagName === 'h3' || tagName === 'h4' || tagName === 'h5' || tagName === 'h6') {
+                text += `\n\n# ${content}\n\n`;
+              } else if (tagName === 'p') {
+                text += content + '\n\n';
+              } else if (tagName === 'li') {
+                text += '• ' + content + '\n';
+              } else if (tagName === 'ul' || tagName === 'ol') {
+                // Lists are handled by their li children
+                continue;
+              } else {
+                // Other elements - just add their text
+                text += content + '\n\n';
+              }
+            }
+          }
+        }
+        
+        text = text.trim();
+        
+        if (text) {
+          sections.push({
+            index: i,
+            href: section.href,
+            title: section.title || `Chapter ${i + 1}`,
+            text: text
+          });
+        }
+      }
+    } catch (error) {
+      console.warn(`Could not extract text from EPUB section ${i}:`, error);
+    }
+  }
+  return sections;
+}
+
+function splitEpubIntoPages(sections) {
+  const pages = [];
+  let currentPage = { text: '', chapterIndex: 0 };
+  let pageNumber = 1;
+
+  for (const section of sections) {
+    // Start a new page for each new chapter/section
+    if (currentPage.text.length > 0 && section.index !== currentPage.chapterIndex) {
+      pages.push({
+        number: pageNumber++,
+        text: currentPage.text.trim(),
+        chapterIndex: currentPage.chapterIndex
+      });
+      currentPage = { text: '', chapterIndex: section.index };
+    }
+
+    const paragraphs = section.text.split(/\n\n+/);
+    for (const paragraph of paragraphs) {
+      const trimmed = paragraph.trim();
+      if (!trimmed) continue;
+
+      // If the paragraph itself is longer than page size, split it into chunks
+      if (trimmed.length > EPUB_PAGE_SIZE) {
+        let remainingText = trimmed;
+        while (remainingText.length > 0) {
+          // If current page has content, push it first
+          if (currentPage.text.length > 0) {
+            pages.push({
+              number: pageNumber++,
+              text: currentPage.text.trim(),
+              chapterIndex: currentPage.chapterIndex
+            });
+            currentPage = { text: '', chapterIndex: section.index };
+          }
+
+          // Take a chunk of text (up to EPUB_PAGE_SIZE), splitting at word boundaries
+          let chunk = remainingText.slice(0, EPUB_PAGE_SIZE);
+          // If we're not at the end, find the last space to avoid splitting a word
+          if (remainingText.length > EPUB_PAGE_SIZE) {
+            const lastSpace = chunk.lastIndexOf(' ');
+            if (lastSpace > 0) {
+              chunk = chunk.slice(0, lastSpace);
+            }
+          }
+          
+          currentPage.text = chunk;
+          currentPage.chapterIndex = section.index;
+          remainingText = remainingText.slice(chunk.length).trimStart();
+
+          // If there's more text, push current page and continue
+          if (remainingText.length > 0) {
+            pages.push({
+              number: pageNumber++,
+              text: currentPage.text.trim(),
+              chapterIndex: currentPage.chapterIndex
+            });
+            currentPage = { text: '', chapterIndex: section.index };
+          }
+        }
+      } else {
+        // Normal paragraph handling
+        if (currentPage.text.length + trimmed.length > EPUB_PAGE_SIZE && currentPage.text.length > 0) {
+          pages.push({
+            number: pageNumber++,
+            text: currentPage.text.trim(),
+            chapterIndex: currentPage.chapterIndex
+          });
+          currentPage = { text: trimmed, chapterIndex: section.index };
+        } else {
+          currentPage.text += (currentPage.text ? '\n\n' : '') + trimmed;
+          currentPage.chapterIndex = section.index;
+        }
+      }
+    }
+  }
+
+  if (currentPage.text.trim()) {
+    pages.push({
+      number: pageNumber,
+      text: currentPage.text.trim(),
+      chapterIndex: currentPage.chapterIndex
+    });
+  }
+
+  // A chapter's first page must carry its opening text, not just the heading. When a
+  // long first paragraph forced the heading (and maybe a stray first letter) onto its
+  // own page, fold that stub into the next page of the same chapter so the heading and
+  // the text always start together.
+  const mergedPages = [];
+  for (const page of pages) {
+    const prev = mergedPages[mergedPages.length - 1];
+    const prevStartsChapter = prev && mergedPages[mergedPages.length - 2]?.chapterIndex !== prev.chapterIndex;
+    if (prev && prevStartsChapter && page.chapterIndex === prev.chapterIndex && prev.text.length < EPUB_PAGE_SIZE / 10) {
+      prev.text = `${prev.text}\n\n${page.text}`;
+      continue;
+    }
+    mergedPages.push({ ...page });
+  }
+
+  return mergedPages.map((page, index) => ({ ...page, number: index + 1 }));
+}
+
+async function loadEpubPages(book) {
+  const cacheKey = 'epub:' + book.key();
+  if (EPUB_PAGE_CACHE.has(cacheKey)) {
+    return EPUB_PAGE_CACHE.get(cacheKey);
+  }
+
+  const sections = await extractEpubText(book);
+  const pages = splitEpubIntoPages(sections);
+
+  EPUB_PAGE_CACHE.set(cacheKey, pages);
+  return pages;
+}
+
+function getEpubPageText(pages, pageNumber) {
+  if (!pages || pageNumber < 1 || pageNumber > pages.length) return '';
+  return pages[pageNumber - 1]?.text || '';
+}
+
 // Reading mode can show a page translated into Urdu or Hindi. Each page is translated
 // once per language and kept for the session, so flipping back to a page (or returning
 // to a language) shows the translation instantly instead of asking Gemini again.
@@ -995,6 +1210,7 @@ function schedulePrefetch(pdf, bookId, pageNumber) {
 // The AI cleanup tags each block with a line prefix (# heading, ## subheading,
 // > page number / running head). This splits the page into typed blocks so the
 // reader can style headings, subheadings, page numbers and paragraphs differently.
+// EPUB extraction also uses # for headings and • for list items.
 function parseReaderBlocks(text) {
   const blocks = [];
   let paragraph = [];
@@ -1010,6 +1226,11 @@ function parseReaderBlocks(text) {
     if (line[0] === '>') {
       flush();
       blocks.push({ type: 'page', text: line.replace(/^>\s*/, '').trim() });
+      continue;
+    }
+    if (line.startsWith('• ')) {
+      flush();
+      blocks.push({ type: 'li', text: line.slice(2).trim() });
       continue;
     }
     paragraph.push(line);
@@ -1485,6 +1706,7 @@ function ReaderTextBlocks({ text }) {
     if (block.type === 'h1') return <h1 key={index} className="reader-block-heading">{block.text}</h1>;
     if (block.type === 'h2') return <h2 key={index} className="reader-block-subheading">{block.text}</h2>;
     if (block.type === 'page') return <div key={index} className="reader-block-pagenumber">{block.text}</div>;
+    if (block.type === 'li') return <p key={index} className="reader-block-list-item">{block.text}</p>;
     return <p key={index} className="reader-block-paragraph">{block.text}</p>;
   });
 }
@@ -1950,31 +2172,73 @@ function BookCoverThumbnail({ book, resolveUrl }) {
     let cancelled = false;
     renderCoverWithSlot(async () => {
       if (cancelled) return;
-      let pdf;
+      const isEpub = book.format === 'epub';
       try {
         const url = await resolveUrlRef.current(book);
-        // Stream the PDF so its first page starts painting as soon as those bytes
-        // arrive, instead of pdf.js pulling the file in piece-by-piece range reads.
-        pdf = await pdfjs.getDocument({ url }).promise;
-        const page = await pdf.getPage(1);
-        const baseViewport = page.getViewport({ scale: 1 });
-        const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-        const scale = Math.min(2.5, (260 * displayPixelRatio) / Math.max(baseViewport.width, baseViewport.height));
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.floor(viewport.width));
-        canvas.height = Math.max(1, Math.floor(viewport.height));
-        const context = canvas.getContext('2d', { alpha: false });
-        await page.render({ canvasContext: context, viewport }).promise;
-        if (cancelled) return;
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-        BOOK_COVER_CACHE.set(book.id, dataUrl);
-        persistBookCover(book.id, dataUrl);
-        setCover(dataUrl);
+        
+        if (isEpub) {
+          // For EPUB, try to get the cover image from the EPUB metadata
+          const arrayBuffer = await fetch(url).then(r => r.arrayBuffer());
+          const epubBook = ePub(arrayBuffer);
+          await epubBook.ready;
+          
+          // Use the public coverUrl() method which handles archived EPUBs properly
+          const coverUrl = await epubBook.coverUrl();
+          
+          if (coverUrl) {
+            // Load the cover image and convert to data URL for caching
+            const img = new Image();
+            img.onload = () => {
+              if (cancelled) return;
+              const canvas = document.createElement('canvas');
+              const maxSize = 260;
+              const scale = Math.min(maxSize / img.width, maxSize / img.height, 1);
+              canvas.width = Math.floor(img.width * scale);
+              canvas.height = Math.floor(img.height * scale);
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+              BOOK_COVER_CACHE.set(book.id, dataUrl);
+              persistBookCover(book.id, dataUrl);
+              setCover(dataUrl);
+              epubBook.destroy();
+            };
+            img.onerror = () => {
+              epubBook.destroy();
+              // Keep the default book icon if the cover can't be loaded.
+            };
+            img.src = coverUrl;
+            return;
+          }
+          epubBook.destroy();
+        } else {
+          // PDF cover rendering (existing logic)
+          let pdf;
+          try {
+            // Stream the PDF so its first page starts painting as soon as those bytes
+            // arrive, instead of pdf.js pulling the file in piece-by-piece range reads.
+            pdf = await pdfjs.getDocument({ url }).promise;
+            const page = await pdf.getPage(1);
+            const baseViewport = page.getViewport({ scale: 1 });
+            const displayPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+            const scale = Math.min(2.5, (260 * displayPixelRatio) / Math.max(baseViewport.width, baseViewport.height));
+            const viewport = page.getViewport({ scale });
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.floor(viewport.width));
+            canvas.height = Math.max(1, Math.floor(viewport.height));
+            const context = canvas.getContext('2d', { alpha: false });
+            await page.render({ canvasContext: context, viewport }).promise;
+            if (cancelled) return;
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+            BOOK_COVER_CACHE.set(book.id, dataUrl);
+            persistBookCover(book.id, dataUrl);
+            setCover(dataUrl);
+          } finally {
+            pdf?.destroy?.();
+          }
+        }
       } catch {
         // Keep the default book icon if the cover can't be rendered.
-      } finally {
-        pdf?.destroy?.();
       }
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -2078,6 +2342,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // again — same page, same language — so this is what re-runs the translation effect.
   const [translateAttempt, setTranslateAttempt] = useState(0);
   const translateRequestIdRef = useRef(0);
+  // Track chapter index for EPUB to detect chapter start pages
+  const [currentChapterIndex, setCurrentChapterIndex] = useState(0);
+  const [isChapterStart, setIsChapterStart] = useState(false);
   // The dictionary gestures run from listeners registered in effects, so they read the live
   // translation state from refs instead of a stale render closure.
   const readerTranslateLangRef = useRef('off');
@@ -2169,6 +2436,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // The pdf.js worker the open document was handed, so it can be ended with the document.
   const pdfWorkerRef = useRef(null);
   const ocrRequestIdRef = useRef(0);
+  // EPUB book data for reading mode
+  const epubRef = useRef(null);
+  const epubPagesRef = useRef([]);
   const activeBookIdRef = useRef('');
   const readerDocumentRef = useRef(null);
   // Remembers the horizontal centre of the PDF view so it survives zooming and
@@ -2908,7 +3178,33 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     animation.oncancel = cleanup;
   }, []);
 
-  const readPage = useCallback(async (pdf, page, animateTurn = false) => {
+  const readPage = useCallback(async (pdfOrEpub, page, animateTurn = false) => {
+    // Check if we're dealing with EPUB
+    const isEpub = documentHandle?.epub !== undefined;
+    const pages = documentHandle?.pages || epubPagesRef.current || [];
+
+    if (isEpub) {
+      // EPUB page reading
+      const targetPage = Math.max(1, Math.min(pages.length, Math.trunc(Number(page) || 1)));
+      const previousPage = pageNumberRef.current;
+      pageNumberRef.current = targetPage;
+      if (animateTurn && targetPage !== previousPage) animatePageFlip(targetPage > previousPage ? 'forward' : 'backward', readerMode, activeTone);
+      setPageNumber(targetPage);
+      setScrubPage(targetPage);
+      const pageData = pages[targetPage - 1];
+      const pageText = pageData?.text || '';
+      setPageText(pageText);
+      // Track chapter changes for styling chapter start pages
+      const newChapterIndex = pageData?.chapterIndex ?? 0;
+      setIsChapterStart(newChapterIndex !== currentChapterIndex);
+      setCurrentChapterIndex(newChapterIndex);
+      setError('');
+      setOcrStatus('');
+      return;
+    }
+
+    // PDF page reading (existing logic)
+    const pdf = pdfOrEpub;
     if (!pdf) return;
     const targetPage = Math.max(1, Math.min(pdf.numPages, Math.trunc(Number(page) || 1)));
     const previousPage = pageNumberRef.current;
@@ -2945,15 +3241,19 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     } catch (readError) {
       if (isCurrent()) setError(friendlyError(readError));
     }
-  }, [animatePageFlip, readerMode, activeTone]);
+  }, [animatePageFlip, readerMode, activeTone, documentHandle]);
 
   // Live scrub feedback: update the page number + PDF canvas immediately so the
   // page indicator and the page itself change in real time while dragging, while
   // the heavier page-text extraction is debounced until the drag pauses.
   const scrubToPage = useCallback((value) => {
+    const isEpub = documentHandle?.epub !== undefined;
     const pdf = documentHandle?.pdf;
-    if (!pdf) return;
-    const target = Math.max(1, Math.min(pdf.numPages, Math.trunc(Number(value) || 1)));
+    const pages = documentHandle?.pages || epubPagesRef.current || [];
+    const numPages = isEpub ? pages.length : (pdf?.numPages || 1);
+
+    if (!isEpub && !pdf) return;
+    const target = Math.max(1, Math.min(numPages, Math.trunc(Number(value) || 1)));
     scrubLiveRef.current = target;
     setScrubPage(target);
     if (!scrubRafRef.current) {
@@ -2965,7 +3265,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       });
     }
     window.clearTimeout(scrubTextTimerRef.current);
-    scrubTextTimerRef.current = window.setTimeout(() => { readPage(pdf, scrubLiveRef.current); }, 140);
+    scrubTextTimerRef.current = window.setTimeout(() => { readPage(isEpub ? documentHandle.epub : pdf, scrubLiveRef.current); }, 140);
   }, [documentHandle, readPage]);
 
   const toggleReaderMode = useCallback(() => {
@@ -3421,7 +3721,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     // A saved bookmark takes precedence over the last-read page, so reopening a
     // bookmarked book always lands on the page the reader marked.
     const startPage = requestedPage ?? (bookBookmarkPage(book) || bookProgress?.page || 1);
-    const startMode = requestedMode ?? (bookProgress?.readerMode || 'pdf');
+    const bookFormat = book.format || 'pdf';
+    // EPUB books always open in reading mode (text mode) since they are text-based
+    const startMode = bookFormat === 'epub' ? 'text' : (requestedMode ?? (bookProgress?.readerMode || 'pdf'));
     setBusy(true);
     setError('');
     setReaderAssistantError('');
@@ -3435,38 +3737,64 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     resetHighlightState();
     setOpeningBook({ ...book, openingPage: startPage });
     onReaderOpenChange?.(true);
-    const workerSlot = takeReaderPdfWorker();
+
     try {
-      // The signed URL and the worker are both needed before pdf.js can read anything,
-      // so they are requested together rather than one after the other.
-      const signedUrl = await getSignedBookUrl(book);
-      releaseReaderDocument();
-      const pdf = await pdfjs.getDocument({ url: signedUrl, worker: workerSlot?.worker, rangeChunkSize: 256 * 1024 }).promise;
-      pdfRef.current = pdf;
-      pdfWorkerRef.current = workerSlot;
-      activeBookIdRef.current = book.id;
-      // Point the page state at the resume page before the viewer mounts, so the
-      // first painted frame is already the right page instead of whichever page
-      // the previous book (or the initial state) left behind.
-      pageNumberRef.current = startPage;
-      setPageNumber(startPage);
-      setScrubPage(startPage);
-      // Armed before the viewer mounts so the painted page cannot be missed.
-      const firstPagePainted = startMode === 'text' ? null : waitForFirstPagePaint();
-      setDocumentHandle({ pdf, book });
-      setSelectedId(book.id);
-      setReaderMode(startMode === 'text' ? 'text' : 'pdf');
-      if (startMode === 'text') {
-        await readPage(pdf, startPage);
-        await new Promise(resolve => window.requestAnimationFrame(() => resolve()));
+      if (bookFormat === 'epub') {
+        // EPUB handling: parse and extract text, then open in reading mode
+        const signedUrl = await getSignedBookUrl(book);
+        const arrayBuffer = await fetch(signedUrl).then(r => r.arrayBuffer());
+        const epubBook = ePub(arrayBuffer);
+        await epubBook.ready;
+        epubRef.current = epubBook;
+        const pages = await loadEpubPages(epubBook);
+        epubPagesRef.current = pages;
+        activeBookIdRef.current = book.id;
+
+        const validStartPage = Math.max(1, Math.min(startPage, pages.length));
+        pageNumberRef.current = validStartPage;
+        setPageNumber(validStartPage);
+        setScrubPage(validStartPage);
+
+        setDocumentHandle({ epub: epubBook, pages, book });
+        setSelectedId(book.id);
+        setReaderMode('text');
+
+        // Load the first page text
+        const pageText = getEpubPageText(pages, validStartPage);
+        setPageText(pageText);
         setOpeningBook(null);
       } else {
-        // Let the page paint first; the text extraction then runs behind it.
-        await firstPagePainted;
-        readPage(pdf, startPage);
+        // PDF handling: use existing pdf.js logic
+        const workerSlot = takeReaderPdfWorker();
+        const signedUrl = await getSignedBookUrl(book);
+        releaseReaderDocument();
+        const pdf = await pdfjs.getDocument({ url: signedUrl, worker: workerSlot?.worker, rangeChunkSize: 256 * 1024 }).promise;
+        pdfRef.current = pdf;
+        pdfWorkerRef.current = workerSlot;
+        activeBookIdRef.current = book.id;
+
+        pageNumberRef.current = startPage;
+        setPageNumber(startPage);
+        setScrubPage(startPage);
+
+        const firstPagePainted = startMode === 'text' ? null : waitForFirstPagePaint();
+        setDocumentHandle({ pdf, book });
+        setSelectedId(book.id);
+        setReaderMode(startMode === 'text' ? 'text' : 'pdf');
+        if (startMode === 'text') {
+          await readPage(pdf, startPage);
+          await new Promise(resolve => window.requestAnimationFrame(() => resolve()));
+          setOpeningBook(null);
+        } else {
+          await firstPagePainted;
+          readPage(pdf, startPage);
+        }
       }
     } catch (openError) {
-      retireReaderPdfWorker(workerSlot);
+      if (bookFormat !== 'epub') {
+        const workerSlot = pdfWorkerRef.current;
+        retireReaderPdfWorker(workerSlot);
+      }
       setError(friendlyError(openError));
       setOpeningBook(null);
       onReaderOpenChange?.(false);
@@ -3540,19 +3868,21 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const validFiles = [];
     const failedFiles = [];
     for (const file of files) {
-      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-        failedFiles.push(`${file.name}: choose a PDF file.`);
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      const isEpub = file.type === 'application/epub+zip' || file.name.toLowerCase().endsWith('.epub');
+      if (!isPdf && !isEpub) {
+        failedFiles.push(`${file.name}: choose a PDF or EPUB file.`);
       } else if (file.size > MAX_FILE_BYTES) {
         failedFiles.push(`${file.name}: larger than 50 MB.`);
       } else {
-        validFiles.push(file);
+        validFiles.push({ file, format: isEpub ? 'epub' : 'pdf' });
       }
     }
     if (!validFiles.length) { setError(failedFiles.join(' ')); return; }
 
     setUploadFileName('');
     setUploadFileSize(0);
-    setUploadStatus('Preparing your PDFs…');
+    setUploadStatus('Preparing your books…');
     setBusy(true);
     const uploadedBooks = [];
     const skippedDuplicates = [];
@@ -3562,13 +3892,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.user?.id) throw new Error('Your sign-in has expired. Sign in again to upload a book.');
-      for (const [index, file] of validFiles.entries()) {
+      for (const [index, { file, format }] of validFiles.entries()) {
         setUploadFileName(file.name);
         setUploadFileSize(file.size);
-        setUploadStatus(validFiles.length > 1 ? `Uploading PDF ${index + 1} of ${validFiles.length}…` : 'Uploading your PDF…');
+        const formatLabel = format === 'epub' ? 'EPUB' : 'PDF';
+        setUploadStatus(validFiles.length > 1 ? `Uploading ${formatLabel} ${index + 1} of ${validFiles.length}…` : `Uploading your ${formatLabel}…`);
         let path = '';
         try {
-          setUploadStatus(`Checking PDF ${index + 1} of ${validFiles.length} for duplicates…`);
+          setUploadStatus(`Checking ${formatLabel} ${index + 1} of ${validFiles.length} for duplicates…`);
           const contentHash = await sha256Pdf(file);
           let duplicate = uploadedHashes.has(contentHash);
           const sameSizeBooks = books.filter(book => Number(book.file_size) === file.size);
@@ -3576,9 +3907,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             if (duplicate) break;
             let existingHash = bookHashCacheRef.current.get(existingBook.id);
             if (!existingHash) {
-              const { data: existingPdf, error: downloadError } = await supabase.storage.from('user-books').download(existingBook.storage_path);
-              if (downloadError || !existingPdf) throw new Error(`Could not check whether “${file.name}” is already in your library. Please retry.`);
-              existingHash = await sha256Pdf(existingPdf);
+              const { data: existingFile, error: downloadError } = await supabase.storage.from('user-books').download(existingBook.storage_path);
+              if (downloadError || !existingFile) throw new Error(`Could not check whether “${file.name}” is already in your library. Please retry.`);
+              existingHash = await sha256Pdf(existingFile);
               bookHashCacheRef.current.set(existingBook.id, existingHash);
             }
             if (existingHash === contentHash) duplicate = true;
@@ -3589,12 +3920,14 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           }
           uploadedHashes.add(contentHash);
           const id = crypto.randomUUID();
-          path = `${session.user.id}/${id}.pdf`;
-          const { error: uploadError } = await supabase.storage.from('user-books').upload(path, file, { contentType: 'application/pdf', upsert: false });
+          const extension = format === 'epub' ? 'epub' : 'pdf';
+          const contentType = format === 'epub' ? 'application/epub+zip' : 'application/pdf';
+          path = `${session.user.id}/${id}.${extension}`;
+          const { error: uploadError } = await supabase.storage.from('user-books').upload(path, file, { contentType, upsert: false });
           if (uploadError) throw uploadError;
-          const title = file.name.replace(/\.pdf$/i, '').trim().slice(0, 180) || 'Untitled book';
-          setUploadStatus(validFiles.length > 1 ? `Adding PDF ${index + 1} of ${validFiles.length} to your bookshelf…` : 'Adding it to your bookshelf…');
-          const { data, error: insertError } = await supabase.from('user_books').insert({ id, title, storage_path: path, file_size: file.size }).select('id,title,storage_path,file_size,page_count,created_at').single();
+          const title = file.name.replace(/\.(pdf|epub)$/i, '').trim().slice(0, 180) || 'Untitled book';
+          setUploadStatus(validFiles.length > 1 ? `Adding ${formatLabel} ${index + 1} of ${validFiles.length} to your bookshelf…` : 'Adding it to your bookshelf…');
+          const { data, error: insertError } = await supabase.from('user_books').insert({ id, title, storage_path: path, file_size: file.size, format }).select('id,title,storage_path,file_size,page_count,created_at,format').single();
           if (insertError) {
             await supabase.storage.from('user-books').remove([path]);
             throw insertError;
@@ -3617,7 +3950,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       }
 
       if (uploadedBooks.length) setBooks(current => [...uploadedBooks, ...current]);
-      if (uploadedBooks.length) setUploadResult(`${uploadedBooks.length} PDF${uploadedBooks.length === 1 ? '' : 's'} uploaded to your bookshelf.`);
+      if (uploadedBooks.length) setUploadResult(`${uploadedBooks.length} book${uploadedBooks.length === 1 ? '' : 's'} uploaded to your bookshelf.`);
       setUploadSkipped(skippedDuplicates);
       if (failedFiles.length) setError(failedFiles.join(' '));
     } catch (uploadError) { setError(friendlyError(uploadError)); }
@@ -4277,7 +4610,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const start = readerTouchStartRef.current;
     readerTouchStartRef.current = null;
     const touch = event.changedTouches[0];
-    if (!start || !touch || !documentHandle?.pdf) return;
+    if (!start || !touch || (!documentHandle?.pdf && !documentHandle?.epub)) return;
     // Only a page shown at fit width can be swiped sideways to the next one. A magnified page is
     // panned with one finger instead, so a drag across it must never be read as a page swipe —
     // that is what made a pan change the page.
@@ -4289,7 +4622,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     if (Math.abs(deltaX) < 60 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
     ignoreReaderClickUntilRef.current = Date.now() + 500;
     if (event.cancelable) event.preventDefault();
-    readPage(documentHandle.pdf, pageNumber + (deltaX < 0 ? 1 : -1), true);
+    const isEpub = documentHandle?.epub !== undefined;
+    const readerSource = isEpub ? documentHandle.epub : documentHandle.pdf;
+    readPage(readerSource, pageNumber + (deltaX < 0 ? 1 : -1), true);
   }
 
   function handleReaderSurfaceKey(event) {
@@ -4390,18 +4725,18 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             </div>}
           </header>
         </section>)}
-        <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={uploadBook} />
+        <input ref={fileInput} type="file" accept="application/pdf,.pdf,application/epub+zip,.epub" multiple hidden onChange={uploadBook} />
         {(embedded || activeFolderId !== 'folders') && <>
         {loading && books.length === 0 && <div className="research-state" role="status">Loading your books…</div>}
         {!loading && embedded && embeddedBooks.length === 0 && <div className="research-state"><h2>No bookmarked books yet</h2><p>Open a book and tap the bookmark button to keep it in your Library.</p></div>}
-        {!loading && !embedded && books.length === 0 && <div className="research-state"><h2>No PDFs yet</h2><p>Upload a PDF to add your first book.</p></div>}
-        {!loading && !embedded && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF to add it to this folder.</p></div>}
+        {!loading && !embedded && books.length === 0 && <div className="research-state"><h2>No books yet</h2><p>Upload a PDF or EPUB to add your first book.</p></div>}
+        {!loading && !embedded && books.length > 0 && visibleBooks.length === 0 && <div className="research-state"><h2>No books in {activeFolderName}</h2><p>Upload a PDF or EPUB to add it to this folder.</p></div>}
         <div className="reader-book-grid">{displayBooks.map(book => <article className={`reader-book-card${!embedded && bookMenuOpenId === book.id ? ' is-menu-open' : ''}`} key={book.id}>
           <button type="button" className="reader-book-open" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy} aria-label={`Open ${book.title}`}>
             <BookCoverThumbnail book={book} resolveUrl={getSignedBookUrl} />
           </button>
           <div className="reader-book-info-row">
-          <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · PDF</small></span></button>
+          <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · {(book.format || 'pdf').toUpperCase()}</small></span></button>
           {!embedded && <div className="reader-book-actions-wrap">
             <button className="reader-book-more reader-more-toggle" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} data-menu-used={bookMenuInteractedId === book.id} onClick={event => toggleBookMenu(event, book.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className={`reader-book-menu${bookMenuUp ? ' is-up' : ''}`} ref={bookMenuRef} role="menu">
@@ -4412,18 +4747,27 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>}
           </div>
         </article>)}</div>
-        {!embedded && <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading PDFs' : `Upload PDFs to ${activeFolderName}`} title={busy ? 'Uploading PDFs' : 'Upload PDF'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>}
+        {!embedded && <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading books' : `Upload books to ${activeFolderName}`} title={busy ? 'Uploading books' : 'Upload books'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>}
         </>}
       </>}
     </> : <>
       <div className={`reader-open-layout${readerChromeVisible ? '' : ' reader-chrome-hidden'}${readerQuestionFocused ? ' reader-keyboard-open' : ''}${readerControlsOpen ? ' reader-controls-open' : ''}${assistantSheetOpen ? ' reader-sheet-open' : ''}${highlightMode ? ' reader-highlighting' : ''}`} ref={readerDocumentRef}>
-        <span className="reader-page-indicator" aria-live="polite" aria-label={readerTranslateActive ? readerMessage(readerTranslateLang, 'pageOf', pageNumber, documentHandle.pdf.numPages) : `Page ${pageNumber} of ${documentHandle.pdf.numPages}`}>{pageNumber} / {documentHandle.pdf.numPages}</span>
-        {/* A desktop reader has no swipe gesture, so the page is turned by clicking a chevron
-            in either margin. Hidden below 760px, where swiping already does this. */}
-        <div className="reader-page-turn" role="group" aria-label="Change page">
-          <button className="reader-page-turn-button" type="button" onClick={() => readPage(documentHandle.pdf, pageNumber - 1, true)} disabled={pageNumber <= 1} aria-label="Previous page" title="Previous page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button>
-          <button className="reader-page-turn-button" type="button" onClick={() => readPage(documentHandle.pdf, pageNumber + 1, true)} disabled={pageNumber >= documentHandle.pdf.numPages} aria-label="Next page" title="Next page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5 7 7-7 7"/></svg></button>
-        </div>
+        {(() => {
+          const isEpub = documentHandle?.epub !== undefined;
+          const numPages = isEpub ? (documentHandle?.pages?.length || epubPagesRef.current?.length || 1) : (documentHandle?.pdf?.numPages || 1);
+          const readerSource = isEpub ? documentHandle.epub : documentHandle.pdf;
+          return (
+            <>
+              <span className="reader-page-indicator" aria-live="polite" aria-label={readerTranslateActive ? readerMessage(readerTranslateLang, 'pageOf', pageNumber, numPages) : `Page ${pageNumber} of ${numPages}`}>{pageNumber} / {numPages}</span>
+              {/* A desktop reader has no swipe gesture, so the page is turned by clicking a chevron
+                  in either margin. Hidden below 760px, where swiping already does this. */}
+              <div className="reader-page-turn" role="group" aria-label="Change page">
+                <button className="reader-page-turn-button" type="button" onClick={() => readPage(readerSource, pageNumber - 1, true)} disabled={pageNumber <= 1} aria-label="Previous page" title="Previous page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button>
+                <button className="reader-page-turn-button" type="button" onClick={() => readPage(readerSource, pageNumber + 1, true)} disabled={pageNumber >= numPages} aria-label="Next page" title="Next page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5 7 7-7 7"/></svg></button>
+              </div>
+            </>
+          );
+        })()}
         <article className="reader-document reader-document-full">
           <div className="reader-sticky-toolbar">
             <header className="reader-document-header">
@@ -4437,10 +4781,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
                 <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
               </div>
             </header>
-            <input className="reader-page-scrubber" type="range" min="1" max={documentHandle.pdf.numPages} step="1" value={scrubPage} onChange={event => scrubToPage(event.target.value)} onPointerUp={() => { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); }} onKeyUp={event => { if (event.key.startsWith('Arrow') || event.key.startsWith('Page') || event.key === 'Home' || event.key === 'End') { window.clearTimeout(scrubTextTimerRef.current); readPage(documentHandle.pdf, scrubLiveRef.current); } }} aria-label="Page slider" aria-valuetext={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} title={`Page ${scrubPage} of ${documentHandle.pdf.numPages}`} />
+            {(() => {
+              const isEpub = documentHandle?.epub !== undefined;
+              const numPages = isEpub ? (documentHandle?.pages?.length || epubPagesRef.current?.length || 1) : (documentHandle?.pdf?.numPages || 1);
+              const readerSource = isEpub ? documentHandle.epub : documentHandle.pdf;
+              return (
+                <input className="reader-page-scrubber" type="range" min="1" max={numPages} step="1" value={scrubPage} onChange={event => scrubToPage(event.target.value)} onPointerUp={() => { window.clearTimeout(scrubTextTimerRef.current); readPage(readerSource, scrubLiveRef.current); }} onKeyUp={event => { if (event.key.startsWith('Arrow') || event.key.startsWith('Page') || event.key === 'Home' || event.key === 'End') { window.clearTimeout(scrubTextTimerRef.current); readPage(readerSource, scrubLiveRef.current); } }} aria-label="Page slider" aria-valuetext={`Page ${scrubPage} of ${numPages}`} title={`Page ${scrubPage} of ${numPages}`} />
+              );
+            })()}
             {readerControlsOpen && <section className="reader-controls-panel" id="readerControlsPanel" ref={readerControlsRef} role="dialog" aria-label="Reader controls">
               <nav className="reader-mode-tabs" aria-label="Reading mode">
-                <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF mode</button>
+                {!(documentHandle?.epub) && <button type="button" className={readerMode === 'pdf' ? 'is-active' : ''} aria-pressed={readerMode === 'pdf'} onClick={() => { setDictionaryLookup(null); setReaderMode('pdf'); }}>PDF mode</button>}
                 <button type="button" className={readerMode === 'text' ? 'is-active' : ''} aria-pressed={readerMode === 'text'} onClick={() => { setDictionaryLookup(null); setReaderMode('text'); }}>Reading Mode</button>
               </nav>
               {readerMode === 'text' && <div className="reader-pdf-tone-picker reader-translate-picker" role="group" aria-label="Translate this page">
@@ -4475,7 +4826,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               </div>
             </section>}
           </div>
-          {readerMode === 'pdf'
+          {(readerMode === 'pdf' && !documentHandle?.epub)
             ? <div key="pdf-viewer" className="reader-pdf-viewer" ref={readerPdfViewerRef} role="region" tabIndex={0} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label="PDF page. Long-press or double-tap selectable text to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.">{(pdfScroll ? <PdfScrollView pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onPageChange={page => readPage(documentHandle.pdf, page)} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} /> : <PdfCanvasPage pdf={documentHandle.pdf} pageNumber={pageNumber} zoom={pdfZoom} tone={pdfTone} onRendered={handleInitialPageRendered} scrollMemory={pdfViewMemoryRef} decorateLayer={decoratePdfLayer} decorateData={highlights} />)}</div>
             : <div key="reader-text" className={`reader-text${readerTranslateActive && readerTranslateLang === 'ur' ? ' is-rtl' : ''}`} role="region" tabIndex={0} dir={readerTranslateActive && readerTranslateLang === 'ur' ? 'rtl' : undefined} lang={readerTranslateActive ? readerTranslateLang : undefined} data-reader-tone={readerTextTone} style={{ '--reader-zoom': String(readerTextZoom - 0.1), ...(readerTextTone === 'dark' ? { background: '#252a33', color: '#e6e8ec' } : readerTextTone === 'gray' ? { background: '#454b57', color: '#e8ebf0' } : readerTextTone === 'sepia' ? { background: '#f3e2bf', color: '#3a2d18' } : null) }} onClick={handleReadableTextClick} onKeyDown={handleReaderSurfaceKey} onTouchStart={handleReadableTouchStart} onTouchMove={handleReadableTouchMove} onTouchEnd={handleReaderTouchEnd} onTouchCancel={() => { readerTouchStartRef.current = null; readerPinchRef.current = null; setReaderPinchScale(null); window.clearTimeout(dictionaryLongPressTimerRef.current); }} onContextMenu={handleReadableContextMenu} aria-label={readerTranslateActive ? readerMessage(readerTranslateLang, 'surfaceLabel') : 'Readable page text. Long-press or double-tap a word to see its definition. Swipe left or right to change pages. Tap to hide or show reader controls.'} aria-live="polite">{ocrStatus === 'loading' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.reading} /> : ocrStatus === 'running' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.ocr} /> : ocrStatus === 'cleaning' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.cleaning} /> : ocrStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.ocrFailed} /> : readerTranslateActive && translateStatus === 'translating' ? <ReaderLoading lang={readerMessageLang} label={readerMessages.translating} /> : readerTranslateActive && translateStatus === 'failed' ? <ReaderNotice lang={readerMessageLang} text={readerMessages.translateFailed} detail={translateError} action={<button className="reader-notice-action" type="button" lang={readerMessageLang} onClick={event => { event.stopPropagation(); setTranslateAttempt(value => value + 1); }}>{readerMessages.retry}</button>} /> : readerTranslateActive ? (translatedText ? <ReaderTextBlocks key={`${readerTranslateLang}:${translatedText}`} text={translatedText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />) : pageText ? <ReaderTextBlocks key={pageText} text={pageText} /> : <ReaderNotice lang={readerMessageLang} text={readerMessages.noText} />}</div>}
         </article>
@@ -4484,8 +4835,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               above the mode toggle and only exists while that mode is open. One tap steps on to
               the next language. It is styled exactly like the mode toggle below it, so nothing on
               the button itself says which language is showing — only the page does. */}
-          {readerMode === 'text' && <button className="reader-translate-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={() => setReaderTranslateLang(nextReaderTranslation(readerTranslateLang))} aria-label={readerMessages.translateSwitch} title={readerMessages.translateSwitch}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M3.8 12h16.4"/><path d="M12 3.8c2.4 2.7 2.4 13.7 0 16.4"/><path d="M12 3.8c-2.4 2.7-2.4 13.7 0 16.4"/></svg></button>}
-          <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>
+          {readerMode === 'text' && <button className={`reader-translate-toggle${!documentHandle?.pdf ? ' is-centered' : ''}`} type="button" onMouseDown={event => event.preventDefault()} onClick={() => setReaderTranslateLang(nextReaderTranslation(readerTranslateLang))} aria-label={readerMessages.translateSwitch} title={readerMessages.translateSwitch}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M3.8 12h16.4"/><path d="M12 3.8c2.4 2.7 2.4 13.7 0 16.4"/><path d="M12 3.8c-2.4 2.7-2.4 13.7 0 16.4"/></svg></button>}
+          {documentHandle?.pdf && <button className="reader-mode-toggle" type="button" onMouseDown={event => event.preventDefault()} onClick={toggleReaderMode} aria-label={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'} title={readerMode === 'pdf' ? 'Switch to Reading Mode' : 'Switch to PDF mode'}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="15" r="3.6"/><circle cx="18" cy="15" r="3.6"/><path d="M9.6 14.6a2.4 2.4 0 0 1 4.8 0"/><path d="M2.6 13.4 5 8.2c.7-1.3 1.5-2 3.2-2"/><path d="M21.4 13.4 19 8.2c-.7-1.3-1.5-2-3.2-2"/></svg></button>}
           <div className="reader-action-dock-inner">
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
               <button className="reader-summary-inline" type="button" onMouseDown={event => event.preventDefault()} onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>

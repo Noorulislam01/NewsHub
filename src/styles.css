@@ -739,6 +739,9 @@ body.filters-open{overflow:hidden}
 .reader-book-row small{color:var(--mute)}
 .reader-book-row>button:last-child{width:34px;height:34px;flex:none;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--mute);font-size:1.3rem;cursor:pointer}
 .reader-text{min-height:260px;max-height:65vh;overflow:auto;margin-top:16px;padding:22px 24px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:400 1.02rem/1.9 var(--app-font);white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-color:var(--mute) transparent;scrollbar-width:thin}
+.reader-text.is-chapter-start{position:relative;padding-top:32px}
+.reader-text.is-chapter-start::before{content:'';position:absolute;top:0;left:0;right:0;height:4px;background:linear-gradient(90deg,var(--accent) 0%,color-mix(in srgb,var(--accent) 40%,transparent) 100%)}
+.reader-text.is-chapter-start .reader-block-heading{margin-top:8px;margin-bottom:24px;padding-bottom:12px;border-bottom:2px solid var(--line);font-size:1.6rem;font-weight:600;color:var(--accent)}
 .reader-page-controls{display:flex;gap:8px;flex:none}
 .reader-assistant{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;margin-top:14px}
 .reader-assistant form{margin:0}
@@ -1205,6 +1208,10 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 /* Disappear together with the heading, the page slider and the mode toggle. */
 .reader-open-layout.reader-chrome-hidden .reader-translate-toggle,
 .reader-open-layout.reader-sheet-open .reader-translate-toggle{opacity:0;pointer-events:none;transform:translateY(10px) scale(.96)}
+/* When there's no PDF mode (EPUB only), center the translation toggle where the mode toggle would be. */
+.reader-action-dock .reader-translate-toggle.is-centered{bottom:calc(100% + 44px)}
+@media(max-width:520px){.reader-action-dock .reader-translate-toggle.is-centered{bottom:calc(100% + 38px)}}
+@media(max-width:420px){.reader-action-dock .reader-translate-toggle.is-centered{bottom:calc(100% + 36px)}}
 @media(prefers-reduced-motion:reduce){.reader-action-dock .reader-translate-toggle{transition:none}}
 @media(max-width:520px){.reader-action-dock .reader-translate-toggle{right:14px;bottom:calc(100% + 98px);width:52px;height:52px;min-width:52px}.reader-action-dock .reader-translate-toggle svg{width:19px;height:19px}}
 @media(max-width:420px){.reader-action-dock .reader-translate-toggle{width:50px;height:50px;min-width:50px;bottom:calc(100% + 96px)}}
@@ -1423,6 +1430,8 @@ main.book-reader-open{position:fixed;inset:0;z-index:1;height:100dvh;min-height:
 .reader-text .reader-block-heading:first-child,.reader-text .reader-block-subheading:first-child{margin-top:0}
 .reader-text .reader-block-pagenumber{margin:1.3em 0;font-size:.76em;font-weight:500;letter-spacing:.08em;text-align:center;opacity:.7}
 .reader-text .reader-block-pagenumber:first-child{margin-top:0}
+.reader-text .reader-block-list-item{margin:0 0 .65em;padding-left:1.6em;text-indent:-1.6em}
+.reader-text .reader-block-list-item::before{content:'•';margin-right:.5em;color:var(--accent)}
 /* Urdu translation reads right-to-left in a script with deeper descenders, so the whole
    translated page switches direction and gets more line height than Latin text. */
 .reader-text.is-rtl{font-family:'Noto Nastaliq Urdu','Noto Naskh Arabic','Jameel Noori Nastaleeq','Segoe UI',system-ui,sans-serif;text-align:right;line-height:2.15}
