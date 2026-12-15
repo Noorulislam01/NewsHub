@@ -4606,13 +4606,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   // between the two fingers is the fixed point, so that part of the page grows and shrinks
   // under the fingers — the way pinch zoom behaves everywhere else — instead of the page
   // scaling about its own middle and sliding away from where the reader is looking.
-  function beginReaderPinch(event) {
-    const [first, second] = event.touches;
-    readerTouchStartRef.current = null;
-    window.clearTimeout(dictionaryLongPressTimerRef.current);
-    const midX = (first.clientX + second.clientX) / 2;
-    const midY = (first.clientY + second.clientY) / 2;
-    let focus = null;
+  function updatePinchOrigin(midX, midY) {
     const viewer = readerPdfViewerRef.current;
     const stage = viewer?.querySelector('.reader-pdf-stage');
     const frame = stage?.querySelector('.reader-pdf-page-frame');
@@ -4624,10 +4618,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         const clamp = value => Math.min(1, Math.max(0, value));
         const focusX = clamp((midX - frameRect.left) / frameRect.width);
         const focusY = clamp((midY - frameRect.top) / frameRect.height);
-        // Where the pinched point sits inside the visible reader, so the fresh render can be
-        // scrolled to put the very same point back under the same spot when the fingers lift.
-        focus = { x: focusX, y: focusY, offsetX: midX - stageRect.left, offsetY: midY - stageRect.top };
         viewer.style.setProperty('--reader-pinch-origin', `${(focusX * 100).toFixed(4)}% ${(focusY * 100).toFixed(4)}%`);
+        return { x: focusX, y: focusY, offsetX: midX - stageRect.left, offsetY: midY - stageRect.top };
       }
     } else if (scroller) {
       // Scrolled view: the pinch is over whichever page the fingers straddle, so the page under
@@ -4645,12 +4637,20 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         const clamp = value => Math.min(1, Math.max(0, value));
         const focusX = clamp((midX - pageRect.left) / pageRect.width);
         const focusY = clamp((midY - pageRect.top) / pageRect.height);
-        focus = { x: focusX, y: focusY, offsetX: midX - scrollerRect.left, offsetY: midY - scrollerRect.top, page: Number(pageEl.dataset.page) || 1 };
-        // The whole column is stretched about the pinched point, measured in the scroller's own
-        // content space, so the page grows and shrinks under the fingers.
         viewer.style.setProperty('--reader-pinch-origin', `${Math.max(0, midX - scrollerRect.left + scroller.scrollLeft).toFixed(2)}px ${Math.max(0, midY - scrollerRect.top + scroller.scrollTop).toFixed(2)}px`);
+        return { x: focusX, y: focusY, offsetX: midX - scrollerRect.left, offsetY: midY - scrollerRect.top, page: Number(pageEl.dataset.page) || 1 };
       }
     }
+    return null;
+  }
+
+  function beginReaderPinch(event) {
+    const [first, second] = event.touches;
+    readerTouchStartRef.current = null;
+    window.clearTimeout(dictionaryLongPressTimerRef.current);
+    const midX = (first.clientX + second.clientX) / 2;
+    const midY = (first.clientY + second.clientY) / 2;
+    const focus = updatePinchOrigin(midX, midY);
     readerPinchRef.current = {
       startDistance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY),
       startZoom: pdfZoom,
@@ -4683,6 +4683,17 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       if (pinch.startDistance > 1 && distance > 1) {
         const zoom = Math.max(pdfMinZoomRef.current, Math.min(PDF_MAX_ZOOM, pinch.startZoom * (distance / pinch.startDistance)));
         pinch.zoom = zoom;
+        // Vertical scroll mode only: track the finger midpoint so the stretch stays anchored
+        // under the fingers as they drift — the scroller's content-space origin is stable
+        // during the CSS transform. Page-flip mode keeps its origin fixed from pinch start
+        // because its percentage-of-frame calculation would be wrong against the transformed rect.
+        const viewer = readerPdfViewerRef.current;
+        if (viewer?.querySelector('.reader-pdf-scroll') && !viewer?.querySelector('.reader-pdf-stage')) {
+          const midX = (first.clientX + second.clientX) / 2;
+          const midY = (first.clientY + second.clientY) / 2;
+          const focus = updatePinchOrigin(midX, midY);
+          if (focus) pinch.focus = focus;
+        }
         setReaderPinchScale(zoom / pinch.startZoom);
       }
       return;
