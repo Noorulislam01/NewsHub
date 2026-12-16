@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { articleKey, storage } from '../../../shared/storage.js';
 import { apiUrl } from '../../../shared/apiBase.js';
 import { getUserGeminiKey } from '../../../shared/aiKey.js';
+import MarkdownText from '../../../shared/MarkdownText.jsx';
 
 const SUMMARY_ENDPOINT = apiUrl('/api/summarize');
 
@@ -85,7 +86,7 @@ export default function ArticleSummary({ article, canSummarize, onRequireLogin }
           {summary.status === 'error' && <div className="sum-err">{summary.text}{article.kind === 'book' ? '' : ' You can still tap the card to read it.'}</div>}
           {summary.status === 'done' && (
             <>
-              <div className="sum-text" style={{ whiteSpace: 'pre-wrap' }}>{summary.text}</div>
+              <div className="sum-text"><MarkdownText text={summary.text} /></div>
               {article.kind === 'book'
                 ? <>
                     <div className="sum-note">Built from available online book descriptions, not the full book text.</div>

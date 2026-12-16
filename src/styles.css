@@ -173,6 +173,9 @@ body.app-header-hidden .category-bar,body.app-header-hidden .research-subjects{t
 .sum-btn:hover{background:var(--chip)}
 .sum-btn:disabled{opacity:.7;cursor:progress}
 .sum-box{margin-top:4px;padding:12px;border-radius:10px;background:var(--chip);font-size:.9rem;line-height:1.55;cursor:default}
+.sum-text{color:var(--ink)}
+.sum-text .briefing-answer-text{color:var(--ink)}
+.sum-text .briefing-answer-bullet{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
 .sum-loading,.sum-note{color:var(--mute);font-size:.82rem}
 .sum-note{margin-top:8px}
 .sum-sources{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px;padding-top:9px;border-top:1px solid var(--line);font:500 .78rem/1.4 var(--app-font-ui)}
@@ -201,6 +204,7 @@ body.app-header-hidden .category-bar,body.app-header-hidden .research-subjects{t
 .pub{font-weight:700;color:var(--accent)}
 .card h2{font-size:1.1rem;line-height:1.3;margin:0}
 .card p{margin:0;color:var(--mute);font-size:.92rem}
+.card .sum-box p{color:var(--ink)}
 .also{font-size:.8rem;border-top:1px dashed var(--line);padding-top:8px}
 .also a{color:var(--accent);margin-right:8px;border-radius:5px;padding:2px 5px;transition:background-color .15s,color .15s,box-shadow .15s}
 .also a:active,.also a.is-opening{background:var(--accent);color:#111;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 28%,transparent)}
