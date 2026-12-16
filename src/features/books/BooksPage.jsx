@@ -2335,6 +2335,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [bookPendingRemoval, setBookPendingRemoval] = useState(null);
   const [addBookDialogOpen, setAddBookDialogOpen] = useState(false);
   const [selectedBookIds, setSelectedBookIds] = useState([]);
+  const [addBookSearch, setAddBookSearch] = useState('');
   const [addingBooks, setAddingBooks] = useState(false);
   const [openingBook, setOpeningBook] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
@@ -3106,6 +3107,8 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   function openAddBookDialog() {
     setSelectedBookIds([]);
+    setAddBookSearch('');
+    setError('');
     setAddBookDialogOpen(true);
   }
 
@@ -4886,7 +4889,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <BookCoverThumbnail book={book} resolveUrl={getSignedBookUrl} />
           </button>
           <div className="reader-book-info-row">
-          <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small>{(book.file_size / (1024 * 1024)).toFixed(1)} MB · {(book.format || 'pdf').toUpperCase()}</small></span></button>
+            <button type="button" className="reader-book-title-button" onPointerEnter={() => prewarmBookUrl(book)} onPointerDown={() => prewarmBookUrl(book)} onFocus={() => prewarmBookUrl(book)} onClick={() => openBook(book)} disabled={busy}><span className="reader-book-details"><strong>{book.title}</strong><small><span className="reader-book-format">{(book.format || 'pdf').toUpperCase()}</span>{(book.file_size / (1024 * 1024)).toFixed(1)} MB</small></span></button>
           {!embedded && <div className="reader-book-actions-wrap">
             <button className="reader-book-more reader-more-toggle" type="button" aria-label={`Options for ${book.title}`} aria-expanded={bookMenuOpenId === book.id} data-menu-used={bookMenuInteractedId === book.id} onClick={event => toggleBookMenu(event, book.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
             {bookMenuOpenId === book.id && <><button className="reader-book-menu-dismiss" type="button" aria-label="Close book options" onClick={() => setBookMenuOpenId('')}></button><div className={`reader-book-menu${bookMenuUp ? ' is-up' : ''}`} ref={bookMenuRef} role="menu">
@@ -5188,26 +5191,49 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       document.body
     )}
     {addBookDialogOpen && createPortal(
-      <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !addingBooks) { setAddBookDialogOpen(false); setSelectedBookIds([]); } }}>
-        <form className="auth-dialog account-confirm-dialog reader-folder-dialog" role="dialog" aria-modal="true" onSubmit={addBooksToFolder} aria-labelledby="addBookTitle">
-          <button className="auth-close" type="button" aria-label="Close" onClick={() => { if (!addingBooks) { setAddBookDialogOpen(false); setSelectedBookIds([]); } }} disabled={addingBooks}>×</button>
-          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14"/></svg></div><h2 id="addBookTitle">Add existing books</h2></div>
-          <p className="auth-intro">Select books from <strong>All Books</strong> to add to <strong>{activeFolderName}</strong>.</p>
+      <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !addingBooks) { setAddBookDialogOpen(false); setSelectedBookIds([]); setAddBookSearch(''); } }}>
+        <form className="auth-dialog add-book-dialog" role="dialog" aria-modal="true" onSubmit={addBooksToFolder} aria-labelledby="addBookTitle">
+          <button className="auth-close" type="button" aria-label="Close" onClick={() => { if (!addingBooks) { setAddBookDialogOpen(false); setSelectedBookIds([]); setAddBookSearch(''); } }} disabled={addingBooks}>×</button>
+          <header className="add-book-header">
+            <div className="add-book-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 11v6m-3-3h6"/></svg></div>
+            <div className="add-book-heading">
+              <h2 id="addBookTitle">Add books to folder</h2>
+              <p>Choose books from All Books to add to <strong>{activeFolderName}</strong>.</p>
+            </div>
+          </header>
           {error && <p className="reader-error" role="alert">{error}</p>}
           {(() => {
             const booksNotInFolder = books.filter(book => !visibleBooks.some(vb => vb.id === book.id));
-            if (booksNotInFolder.length === 0) return <p className="reader-folder-empty">All books are already in this folder.</p>;
-            return <div className="reader-folder-checklist" aria-label="Available books">
-              {booksNotInFolder.map(book => <label className="reader-folder-checkbox" key={book.id}>
-                <input type="checkbox" checked={selectedBookIds.includes(book.id)} onChange={event => setSelectedBookIds(current => event.target.checked ? [...new Set([...current, book.id])] : current.filter(id => id !== book.id))} />
-                <span>{book.title}</span>
-              </label>)}
-            </div>;
+            const query = addBookSearch.trim().toLowerCase();
+            const matches = query ? booksNotInFolder.filter(book => (book.title || '').toLowerCase().includes(query)) : booksNotInFolder;
+            if (booksNotInFolder.length === 0) return <div className="add-book-empty"><span className="add-book-empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></span><strong>Everything is already here</strong><span>All of your books are already in {activeFolderName}.</span></div>;
+            if (matches.length === 0) return <div className="add-book-empty"><span className="add-book-empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><strong>No books found</strong><span>Try a different title.</span></div>;
+            return <>
+              <div className="add-book-list-head"><span>Available books</span><span>{query ? `${matches.length} of ${booksNotInFolder.length}` : `${booksNotInFolder.length} books`}</span></div>
+              <div className="add-book-list" aria-label="Available books">
+                {matches.map(book => {
+                  const selected = selectedBookIds.includes(book.id);
+                  const format = String(book.format || '').toUpperCase();
+                  return <button type="button" className={`add-book-row${selected ? ' is-selected' : ''}`} key={book.id} aria-pressed={selected} onClick={() => setSelectedBookIds(current => selected ? current.filter(id => id !== book.id) : [...current, book.id])} disabled={addingBooks}>
+                    <span className="add-book-thumb"><BookCoverThumbnail book={book} resolveUrl={getSignedBookUrl} /></span>
+                    <span className="add-book-info"><strong>{book.title}</strong>{(format || book.page_count) && <span className="add-book-subline">{format && <em className="add-book-format">{format}</em>}{book.page_count && <small>{book.page_count} pages</small>}</span>}</span>
+                    <span className="add-book-check" aria-hidden="true">{selected && <svg viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></svg>}</span>
+                  </button>;
+                })}
+              </div>
+            </>;
           })()}
-          <div className="account-confirm-actions">
-            <button className="btn" type="button" onClick={() => { setAddBookDialogOpen(false); setSelectedBookIds([]); }} disabled={addingBooks}>Cancel</button>
-            <button className="btn primary" type="submit" disabled={addingBooks || selectedBookIds.length === 0}>{addingBooks ? 'Adding…' : `Add ${selectedBookIds.length} book${selectedBookIds.length === 1 ? '' : 's'}`}</button>
-          </div>
+          {books.some(book => !visibleBooks.some(vb => vb.id === book.id)) && <label className="add-book-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="search" placeholder="Find a book by title" value={addBookSearch} onChange={event => setAddBookSearch(event.target.value)} aria-label="Search books to add" />
+            {addBookSearch && <button type="button" className="add-book-search-clear" aria-label="Clear search" onClick={() => setAddBookSearch('')}>×</button>}
+          </label>}
+          <footer className="add-book-actions">
+            <span className="add-book-footer-buttons">
+              <button className="btn" type="button" onClick={() => { setAddBookDialogOpen(false); setSelectedBookIds([]); setAddBookSearch(''); }} disabled={addingBooks}>Cancel</button>
+              <button className="btn primary" type="submit" disabled={addingBooks || selectedBookIds.length === 0}>{addingBooks ? 'Adding…' : `Add ${selectedBookIds.length} book${selectedBookIds.length === 1 ? '' : 's'}`}</button>
+            </span>
+          </footer>
         </form>
       </div>,
       document.body
