@@ -5,6 +5,8 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import ePub from 'epubjs';
 import { supabase } from '../../shared/supabase/client.js';
 import { apiUrl } from '../../shared/apiBase.js';
+import { getUserGeminiKey } from '../../shared/aiKey.js';
+import MarkdownText from '../../shared/MarkdownText.jsx';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -474,25 +476,6 @@ function saveStoredPinnedFolders(userId, folderIds) {
   }
 }
 
-const STOP_WORDS = new Set('about after again against all and are because before being between but can could did does doing down each for from have how into its more most not of on once only other our out page same should some such than that the their them then there these they this those through too under using was were what when where which while who why will with would your'.split(' '));
-
-function pageSentences(text) {
-  return String(text || '').match(/[^.!?]+[.!?]+|[^.!?]+$/g)?.map(sentence => sentence.trim()).filter(sentence => sentence.length > 25) || [];
-}
-
-function localPageSummary(text) {
-  const sentences = pageSentences(text);
-  if (!sentences.length) return String(text || '').slice(0, 1200);
-  const terms = String(text).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
-  const frequency = new Map();
-  for (const term of terms) if (!STOP_WORDS.has(term)) frequency.set(term, (frequency.get(term) || 0) + 1);
-  return sentences.map((sentence, index) => {
-    const words = sentence.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
-    const score = words.reduce((sum, word) => sum + (frequency.get(word) || 0), 0) / Math.max(1, words.length);
-    return { sentence, index, score };
-  }).sort((a, b) => b.score - a.score).slice(0, Math.min(4, sentences.length)).sort((a, b) => a.index - b.index).map(item => `• ${item.sentence}`).join('\n');
-}
-
 function formatExtractedPage(content) {
   const items = content.items.filter(item => item.str?.trim());
   const positioned = items.map(item => ({
@@ -657,7 +640,7 @@ async function cleanUpPageText(text) {
   const response = await fetch(apiUrl('/api/reader-clean'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-    body: JSON.stringify({ text: raw })
+    body: JSON.stringify({ text: raw, geminiApiKey: getUserGeminiKey() || '' })
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || 'Could not clean up the extracted text.');
@@ -1129,7 +1112,7 @@ async function translateReaderText(text, language, target = {}) {
       response = await fetch(apiUrl('/api/reader-translate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-        body: JSON.stringify({ text: raw, language })
+        body: JSON.stringify({ text: raw, language, geminiApiKey: getUserGeminiKey() || '' })
       });
       sessionUserId = session?.user?.id || '';
     } catch {
@@ -1189,7 +1172,7 @@ async function bridgeReaderWord(word, context, language) {
   const response = await fetch(apiUrl('/api/reader-translate'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-    body: JSON.stringify({ mode: 'word', word, context, language })
+    body: JSON.stringify({ mode: 'word', word, context, language, geminiApiKey: getUserGeminiKey() || '' })
   });
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.error || `Could not look up this word (HTTP ${response.status}).`);
@@ -4152,25 +4135,26 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderAssistantError('');
     setAssistantSheetOpen(true);
     setAnswerKind(mode);
-    if (mode === 'summary') {
-      setReaderConversation(current => [...current, { role: 'assistant', kind: 'summary', text: localPageSummary(toPlainPageText(pageText)), page: pageNumber }]);
-      return;
+    const isSummary = mode === 'summary';
+    const currentQuestion = isSummary
+      ? 'Summarize this page concisely in a few bullet points.'
+      : question.trim();
+    const history = isSummary ? [] : readerConversation.map(message => ({ role: message.role, text: message.text, page: message.page }));
+    if (!isSummary) {
+      setReaderConversation(current => [...current, { role: 'user', text: currentQuestion, page: pageNumber }]);
+      setQuestion('');
     }
-    const currentQuestion = question.trim();
-    const history = readerConversation.map(message => ({ role: message.role, text: message.text, page: message.page }));
-    setReaderConversation(current => [...current, { role: 'user', text: currentQuestion, page: pageNumber }]);
-    setQuestion('');
     setAssistantBusy(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const response = await fetch(apiUrl('/api/reader-assistant'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-        body: JSON.stringify({ title: documentHandle?.book.title, page: pageNumber, pageText: toPlainPageText(pageText), question: currentQuestion, history })
+        body: JSON.stringify({ title: documentHandle?.book.title, page: pageNumber, pageText: toPlainPageText(pageText), question: currentQuestion, history, geminiApiKey: getUserGeminiKey() || '' })
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || 'Could not prepare an answer.');
-      setReaderConversation(current => [...current, { role: 'assistant', kind: 'answer', text: payload.answer || 'No answer was returned.', page: pageNumber, sources: payload.sources || [] }]);
+      setReaderConversation(current => [...current, { role: 'assistant', kind: isSummary ? 'summary' : 'answer', text: payload.answer || 'No answer was returned.', page: pageNumber, sources: payload.sources || [] }]);
     } catch (assistantError) { setReaderAssistantError(friendlyError(assistantError)); }
     finally { setAssistantBusy(false); }
   }
@@ -4998,7 +4982,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         <div className="reader-sheet-content" ref={readerSheetContentRef} aria-live="polite">
           {readerConversation.map((message, index) => <article className={`reader-chat-message is-${message.role}`} key={`${message.role}-${message.page}-${index}`}>
             <header><strong>{message.kind === 'summary' ? 'Page summary' : message.role === 'user' ? 'You' : 'Gemini'}</strong><span>Page {message.page}</span></header>
-            <p>{message.text}</p>
+            {message.role === 'assistant' ? <MarkdownText text={message.text} /> : <p>{message.text}</p>}
             {message.sources?.length > 0 && <div className="reader-chat-sources"><strong>Web sources</strong>{message.sources.map(source => <a key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.title}</a>)}</div>}
           </article>)}
           {assistantBusy && <p className="reader-sheet-loading">{answerKind === 'summary' ? 'Preparing your page summary…' : 'Gemini is preparing an answer…'}</p>}

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { articleKey, storage } from '../../../shared/storage.js';
 import { apiUrl } from '../../../shared/apiBase.js';
+import { getUserGeminiKey } from '../../../shared/aiKey.js';
 
 const SUMMARY_ENDPOINT = apiUrl('/api/summarize');
 
@@ -37,21 +38,24 @@ export default function ArticleSummary({ article, canSummarize, onRequireLogin }
       const response = await fetch(SUMMARY_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(isBook
-          ? {
-              kind: 'book',
-              url: article.link,
-              title: article.title,
-              snippet: article.summary || '',
-              book: {
-                key: article.book?.key || '',
-                authors: article.book?.authors || [],
-                year: article.book?.year || null,
-                subjects: article.book?.subjects || [],
-                readerInterest: article.readerInterest || ''
+        body: JSON.stringify({
+          geminiApiKey: getUserGeminiKey() || '',
+          ...(isBook
+            ? {
+                kind: 'book',
+                url: article.link,
+                title: article.title,
+                snippet: article.summary || '',
+                book: {
+                  key: article.book?.key || '',
+                  authors: article.book?.authors || [],
+                  year: article.book?.year || null,
+                  subjects: article.book?.subjects || [],
+                  readerInterest: article.readerInterest || ''
+                }
               }
-            }
-          : { url: article.link, title: article.title, snippet: article.summary || '' })
+            : { url: article.link, title: article.title, snippet: article.summary || '' })
+        })
       });
       let data = {};
       try { data = await response.json(); } catch {}

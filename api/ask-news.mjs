@@ -89,6 +89,7 @@ async function embedTexts(entries, apiKey) {
     if (!response.ok) {
       const error = new Error('Gemini embedding request failed.');
       error.status = response.status;
+      try { error.reason = String((await response.json())?.error?.message || ''); } catch { error.reason = ''; }
       throw error;
     }
     const result = await response.json();
@@ -170,8 +171,8 @@ function getCitedStories(answer, stories) {
   return stories.filter(story => citedIds.has(story.id));
 }
 
-async function generateAnswer(question, stories, history = []) {
-  const apiKey = process.env.GEMINI_API_KEY;
+async function generateAnswer(question, stories, history = [], apiKey) {
+  apiKey ||= process.env.GEMINI_API_KEY;
   if (!apiKey) throw Object.assign(new Error('AI service is not configured.'), { status: 503 });
 
   // gemini-3.8-flash answers 429 "quota exceeded" on this key, so the lite model leads and the
@@ -226,6 +227,7 @@ async function generateAnswer(question, stories, history = []) {
       if (!response.ok) {
         const error = new Error('Gemini request failed.');
         error.status = response.status;
+        try { error.reason = String((await response.json())?.error?.message || ''); } catch { error.reason = ''; }
         lastError = error;
         if ([429, 500, 503].includes(response.status) && model !== models.at(-1)) continue;
         throw error;
@@ -282,21 +284,44 @@ export async function handleAskNews(request) {
   if (question.length < 3) return json(400, { error: 'Enter a question with at least 3 characters.' });
   if (!stories.length) return json(422, { error: 'There are no valid news or research sources to search.' });
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw Object.assign(new Error('AI service is not configured.'), { status: 503 });
+    // A key saved in the app's Account settings leads; the deployment key is only
+    // tried when the saved key is out of quota or unavailable — a rejected key is
+    // reported as such instead of silently spending the shared quota.
+    const userApiKey = String(payload?.geminiApiKey || '').trim();
+    const apiKeys = [...new Set([userApiKey, process.env.GEMINI_API_KEY].filter(Boolean))];
+    if (!apiKeys.length) throw Object.assign(new Error('AI service is not configured.'), { status: 503 });
     const contextualQuestion = history.length
       ? `${history.map(turn => `Question: ${turn.question}\nAnswer: ${turn.answer}`).join('\n')}\nFollow-up question: ${question}`
       : question;
-    const [session, retrievedStories] = await Promise.all([
-      sessionPromise,
-      retrieveRelevantStories(contextualQuestion, stories, apiKey)
-    ]);
-    if (session.error) return session.error;
-    const { answer, followUps } = await generateAnswer(question, retrievedStories, history);
-    return json(200, { answer, sources: getCitedStories(answer, retrievedStories), followUps });
+    let lastError;
+    for (const apiKey of apiKeys) {
+      try {
+        const [session, retrievedStories] = await Promise.all([
+          sessionPromise,
+          retrieveRelevantStories(contextualQuestion, stories, apiKey)
+        ]);
+        if (session.error) return session.error;
+        const { answer, followUps } = await generateAnswer(question, retrievedStories, history, apiKey);
+        return json(200, { answer, sources: getCitedStories(answer, retrievedStories), followUps });
+      } catch (error) {
+        lastError = error;
+        const isUserKey = apiKey === userApiKey;
+        const keyInvalid = [401, 403].includes(error.status)
+          || (error.status === 400 && /api key/i.test(String(error.reason || error.message || '')));
+        if (keyInvalid) {
+          if (isUserKey) error.userKeyRejected = true;
+          break;
+        }
+        const retryable = !error.status || [429, 500, 502, 503, 504].includes(error.status) || error.name === 'AbortError';
+        if (!retryable || apiKey === apiKeys[apiKeys.length - 1]) break;
+        console.warn(`Ask Me Gemini request failed with the ${isUserKey ? 'saved' : 'server'} key (${error.status || error.name}); trying the next configured key.`);
+      }
+    }
+    throw lastError;
   } catch (error) {
     console.error('Ask Me failed', error.status || '', String(error.message || error).slice(0, 200));
     if (error.status === 429) return json(429, { error: 'Gemini is rate-limited right now. Please try again shortly.' });
+    if (error.userKeyRejected) return json(502, { error: 'The Gemini API key in Account settings was rejected. Update or remove it there.' });
     if ([401, 403].includes(error.status)) return json(502, { error: 'Gemini rejected the API key. Check the GEMINI_API_KEY environment variable.' });
     if (error.status === 503) return json(503, { error: error.message || 'The AI service is temporarily unavailable.' });
     if (error.name === 'AbortError') return json(504, { error: 'The answer took too long. Please try again.' });

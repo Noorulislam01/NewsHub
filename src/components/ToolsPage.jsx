@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { FONT_STYLES, SIZE_STYLES } from '../features/preferences/preferences.js';
+import { getUserGeminiKey, saveUserGeminiKey } from '../shared/aiKey.js';
 
 function ActionIcon({ type }) {
   const paths = {
@@ -9,7 +10,8 @@ function ActionIcon({ type }) {
     textStyle: <><path d="M4 8V6h16v2" /><path d="M12 6v12" /><path d="M9 18h6" /></>,
     textSize: <><path d="M4 19 8 8l4 11" /><path d="M5.6 15h4.8" /><path d="M15 19h5m-2.5 0v-7m-1.8 1.4L17.5 11l1.8 1.4" /></>,
     install: <path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4" />,
-    share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.6 6.6-4.2m-6.6 9 6.6 4.2" /></>
+    share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.6 6.6-4.2m-6.6 9 6.6 4.2" /></>,
+    ai: <><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z" /><path d="M19 15l.9 2.6L22.5 18.5l-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z" /></>
   };
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[type]}</svg>;
 }
@@ -18,10 +20,16 @@ export default function ToolsPage({ authUser, theme, onThemeChange, textFont, te
   const [shareFeedback, setShareFeedback] = useState('');
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
+  const [geminiKeySet, setGeminiKeySet] = useState(() => Boolean(getUserGeminiKey()));
+  const [geminiKeyLast4, setGeminiKeyLast4] = useState(() => getUserGeminiKey().slice(-4));
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [geminiKeyFeedback, setGeminiKeyFeedback] = useState('');
   const feedbackTimer = useRef(null);
+  const geminiKeyTimer = useRef(null);
   const cancelSignOutRef = useRef(null);
 
-  useEffect(() => () => window.clearTimeout(feedbackTimer.current), []);
+  useEffect(() => () => { window.clearTimeout(feedbackTimer.current); window.clearTimeout(geminiKeyTimer.current); }, []);
 
   useEffect(() => {
     if (!signOutOpen) return undefined;
@@ -63,6 +71,30 @@ export default function ToolsPage({ authUser, theme, onThemeChange, textFont, te
     const copied = document.execCommand('copy');
     input.remove();
     if (!copied) throw new Error('Clipboard access is unavailable.');
+  }
+
+  function flashGeminiKeyFeedback(message) {
+    setGeminiKeyFeedback(message);
+    window.clearTimeout(geminiKeyTimer.current);
+    geminiKeyTimer.current = window.setTimeout(() => setGeminiKeyFeedback(''), 2600);
+  }
+
+  function saveGeminiKey() {
+    const saved = saveUserGeminiKey(geminiKeyDraft);
+    setGeminiKeySet(Boolean(saved));
+    setGeminiKeyLast4(saved.slice(-4));
+    setGeminiKeyDraft('');
+    setShowGeminiKey(false);
+    flashGeminiKeyFeedback(saved ? 'API key saved on this device.' : 'API key removed — using the shared app key.');
+  }
+
+  function clearGeminiKey() {
+    saveUserGeminiKey('');
+    setGeminiKeySet(false);
+    setGeminiKeyLast4('');
+    setGeminiKeyDraft('');
+    setShowGeminiKey(false);
+    flashGeminiKeyFeedback('API key removed — using the shared app key.');
   }
 
   async function shareApp() {
@@ -139,6 +171,51 @@ export default function ToolsPage({ authUser, theme, onThemeChange, textFont, te
         <select className="tools-page-pref-select" value={textSize} aria-label="Text size" onChange={event => onTextSizeChange?.(event.target.value)}>
           {SIZE_STYLES.map(style => <option key={style.id} value={style.id}>{style.name}</option>)}
         </select>
+      </div>
+      <h2 className="tools-page-group-heading">AI</h2>
+      <div className="tools-page-apikey-card">
+        <div className="tools-page-apikey-head">
+          <span className="tools-page-icon"><ActionIcon type="ai" /></span>
+          <span className="tools-page-pref-copy">
+            <strong>Gemini API key</strong>
+            <small>{geminiKeySet ? `Your key is active ····${geminiKeyLast4}` : 'Optional — run AI features on your own quota'}</small>
+          </span>
+          <span className={`tools-page-apikey-badge${geminiKeySet ? ' is-active' : ''}`}>{geminiKeySet ? 'Your key' : 'Shared key'}</span>
+        </div>
+        <div className="tools-page-apikey-body">
+          <div className="tools-page-apikey-field">
+            <input
+              type={showGeminiKey ? 'text' : 'password'}
+              value={geminiKeyDraft}
+              onChange={event => setGeminiKeyDraft(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Enter') saveGeminiKey(); }}
+              placeholder={geminiKeySet ? 'Paste a new key to replace it' : 'Paste your Gemini API key'}
+              aria-label="Gemini API key"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button
+              className="tools-page-apikey-toggle"
+              type="button"
+              onClick={() => setShowGeminiKey(current => !current)}
+              aria-label={showGeminiKey ? 'Hide API key' : 'Show API key'}
+              aria-pressed={showGeminiKey}
+            >
+              {showGeminiKey
+                ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 3l18 18" /><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3 7 10 7a10.7 10.7 0 0 0 4.4-.9" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></svg>
+                : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>}
+            </button>
+          </div>
+          <div className="tools-page-apikey-actions">
+            <button className="tools-page-apikey-save" type="button" onClick={saveGeminiKey} disabled={!geminiKeyDraft.trim()}>{geminiKeySet ? 'Replace key' : 'Save key'}</button>
+            {geminiKeySet && <button className="tools-page-apikey-remove" type="button" onClick={clearGeminiKey}>Remove</button>}
+          </div>
+        </div>
+        <p className="tools-page-apikey-note">
+          Stored only on this device and sent with AI requests, so features run on your key's quota. Without a key, the app's shared key is used.
+          {' '}<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Get a free Gemini key</a>
+        </p>
+        {geminiKeyFeedback && <p className="tools-page-feedback" role="status" aria-live="polite">{geminiKeyFeedback}</p>}
       </div>
       <h2 className="tools-page-group-heading">App</h2>
       <div className="tools-page-actions" aria-label="App tools">

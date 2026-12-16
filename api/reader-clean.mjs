@@ -42,8 +42,12 @@ async function handle(request) {
   try { body = await request.json(); } catch { return json(400, { error: 'Invalid request.' }); }
   const source = String(body.text || '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_TEXT_CHARS);
   if (!source) return json(200, { text: '' });
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return json(503, { error: 'Gemini is not configured for text cleanup.' });
+  // A key saved in the app's Account settings leads; the deployment key is only
+  // tried when the saved key is out of quota or unavailable — a rejected key is
+  // reported as such instead of silently spending the shared quota.
+  const userApiKey = String(body.geminiApiKey || '').trim();
+  const apiKeys = [...new Set([userApiKey, process.env.GEMINI_API_KEY].filter(Boolean))];
+  if (!apiKeys.length) return json(503, { error: 'Gemini is not configured for text cleanup.' });
 
   // gemini-3.8-flash answers 429 "quota exceeded" on this key, so leading with it made every
   // page pay a failed attempt before the fallback did the work. The lite model leads, exactly
@@ -52,10 +56,15 @@ async function handle(request) {
     process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash'
   ])];
+  const attempts = apiKeys.flatMap((key, keyIndex) => models.map(model => ({ key, model, keyIndex, isUserKey: Boolean(userApiKey) && key === userApiKey })));
   let lastStatus = 0;
   let lastReason = '';
-  for (let index = 0; index < models.length; index++) {
-    const model = models[index];
+  let lastKeyWasUser = false;
+  for (let index = 0; index < attempts.length; index++) {
+    const attempt = attempts[index];
+    const apiKey = attempt.key;
+    const model = attempt.model;
+    lastKeyWasUser = attempt.isUserKey;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 18000);
     try {
@@ -87,25 +96,32 @@ async function handle(request) {
           lastReason = String(payload?.error?.message || '').slice(0, 240);
         } catch { lastReason = ''; }
       }
-      const canFallback = index < models.length - 1 && [400, 404, 429, 500, 502, 503, 504].includes(lastStatus);
+      const next = attempts[index + 1];
+      const sameKey = next && next.keyIndex === attempt.keyIndex;
+      // Within one key every configured model is worth a turn; moving to the next
+      // key is only justified by quota or availability failures, never by a bad request.
+      const canFallback = next && (sameKey
+        ? [400, 404, 429, 500, 502, 503, 504].includes(lastStatus)
+        : [429, 500, 502, 503, 504].includes(lastStatus));
       if (canFallback) {
-        console.warn(`Gemini model ${model} failed (${lastStatus}); trying ${models[index + 1]}`);
+        console.warn(`Gemini ${attempt.isUserKey ? 'saved key' : 'server key'} model ${model} failed (${lastStatus}); trying the next option`);
         continue;
       }
       break;
     } catch (error) {
       lastStatus = 0;
       lastReason = error?.name === 'AbortError' ? 'request timed out' : 'network request failed';
-      if (index < models.length - 1) continue;
+      if (index < attempts.length - 1) continue;
     } finally {
       clearTimeout(timer);
     }
   }
   console.error('Text cleanup Gemini request failed:', lastStatus || 'network', lastReason);
-  if ([401, 403].includes(lastStatus)) return json(502, { error: 'Gemini rejected its API key. Check GEMINI_API_KEY in the deployment environment.' });
+  if ([401, 403].includes(lastStatus)) return json(502, { error: lastKeyWasUser ? 'The Gemini API key in Account settings was rejected. Update or remove it there.' : 'Gemini rejected its API key. Check GEMINI_API_KEY in the deployment environment.' });
   if (lastStatus === 404) return json(502, { error: 'Neither configured Gemini model was found. Check GEMINI_MODEL and GEMINI_FALLBACK_MODEL in the deployment environment.' });
   if (lastStatus === 429) return json(429, { error: 'Gemini is busy or the API quota is exhausted. Try again shortly.' });
   if (lastReason === 'request timed out') return json(504, { error: 'Gemini took too long to clean up the text. Please try again.' });
+  if (lastStatus === 400 && lastKeyWasUser && /api key/i.test(lastReason)) return json(502, { error: 'The Gemini API key in Account settings was rejected. Update or remove it there.' });
   if (lastStatus) return json(502, { error: `Gemini returned HTTP ${lastStatus}. Please try again.` });
   return json(502, { error: 'Could not reach Gemini. Check the deployment network and try again.' });
 }

@@ -26,6 +26,7 @@ const MESSAGES = {
     chooseLanguage: 'Choose a language to translate into.',
     notConfigured: 'Gemini is not configured for page translation.',
     keyRejected: 'Gemini rejected its API key. Check GEMINI_API_KEY in the deployment environment.',
+    keyRejectedUser: 'The Gemini API key in Account settings was rejected. Update or remove it there.',
     modelMissing: 'Neither configured Gemini model was found. Check GEMINI_MODEL and GEMINI_FALLBACK_MODEL in the deployment environment.',
     busy: 'Gemini is busy or the API quota is exhausted. Try again shortly.',
     timedOut: 'Gemini took too long to translate the page. Please try again.',
@@ -42,6 +43,7 @@ const MESSAGES = {
     chooseLanguage: 'ترجمے کے لیے زبان منتخب کریں۔',
     notConfigured: 'صفحے کے ترجمے کے لیے Gemini ترتیب نہیں دیا گیا۔',
     keyRejected: 'Gemini نے اپنی API کلید مسترد کر دی۔ ڈیپلائمنٹ کے ماحول میں GEMINI_API_KEY دیکھیں۔',
+    keyRejectedUser: 'اکاؤنٹ سیٹنگز میں Gemini API کلید مسترد کر دی گئی۔ وہاں اپڈیٹ کریں یا ہٹا دیں۔',
     modelMissing: 'ترتیب دیا گیا کوئی Gemini ماڈل نہیں ملا۔ ڈیپلائمنٹ کے ماحول میں GEMINI_MODEL اور GEMINI_FALLBACK_MODEL دیکھیں۔',
     busy: 'Gemini مصروف ہے یا API کا کوٹہ ختم ہو گیا ہے۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔',
     timedOut: 'صفحے کا ترجمہ کرنے میں Gemini کو بہت وقت لگا۔ براہِ کرم دوبارہ کوشش کریں۔',
@@ -58,6 +60,7 @@ const MESSAGES = {
     chooseLanguage: 'अनुवाद के लिए भाषा चुनें।',
     notConfigured: 'पृष्ठ अनुवाद के लिए Gemini कॉन्फ़िगर नहीं है।',
     keyRejected: 'Gemini ने अपनी API कुंजी अस्वीकार कर दी। डिप्लॉयमेंट एनवायरनमेंट में GEMINI_API_KEY देखें।',
+    keyRejectedUser: 'अकाउंट सेटिंग्स में Gemini API कुंजी अस्वीकार कर दी गई। वहां अपडेट करें या हटा दें।',
     modelMissing: 'कॉन्फ़िगर किया गया कोई Gemini मॉडल नहीं मिला। डिप्लॉयमेंट एनवायरनमेंट में GEMINI_MODEL और GEMINI_FALLBACK_MODEL देखें।',
     busy: 'Gemini व्यस्त है या API कोटा ख़त्म हो गया है। थोड़ी देर बाद दोबारा कोशिश करें।',
     timedOut: 'पृष्ठ का अनुवाद करने में Gemini को बहुत समय लगा। कृपया दोबारा कोशिश करें।',
@@ -148,8 +151,12 @@ async function handle(request) {
   const sentence = String(body.context || '').replace(/\s+/g, ' ').trim().slice(0, 400);
   if (!language) return json(400, { error: message('en', 'chooseLanguage') });
   if (!source) return json(200, wordMode ? { word: '' } : { text: '' });
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return json(503, { error: message(code, 'notConfigured') });
+  // A key saved in the app's Account settings leads; the deployment key is only
+  // tried when the saved key is out of quota or unavailable — a rejected key is
+  // reported as such instead of silently spending the shared quota.
+  const userApiKey = String(body.geminiApiKey || '').trim();
+  const apiKeys = [...new Set([userApiKey, process.env.GEMINI_API_KEY].filter(Boolean))];
+  if (!apiKeys.length) return json(503, { error: message(code, 'notConfigured') });
 
   const userText = wordMode
     ? `Word: ${source}\nSentence: ${sentence || '(not available)'}`
@@ -162,13 +169,18 @@ async function handle(request) {
     process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash'
   ])];
+  const attempts = apiKeys.flatMap((key, keyIndex) => models.map(model => ({ key, model, keyIndex, isUserKey: Boolean(userApiKey) && key === userApiKey })));
   let lastStatus = 0;
   let lastReason = '';
+  let lastKeyWasUser = false;
   // A word lookup that comes back with nothing readable is a "no such word" for the reader,
   // not a failure, so it is remembered and answered as an empty headword.
   let emptyAnswer = false;
-  for (let index = 0; index < models.length; index++) {
-    const model = models[index];
+  for (let index = 0; index < attempts.length; index++) {
+    const attempt = attempts[index];
+    const apiKey = attempt.key;
+    const model = attempt.model;
+    lastKeyWasUser = attempt.isUserKey;
     // A 503 or a 500 comes back straight away and means "not now" rather than "no", so the same
     // model gets one more go before the next one is tried — otherwise a single transient blip
     // on the last model was enough to fail the reader's page. A timeout is deliberately not
@@ -230,19 +242,26 @@ async function handle(request) {
       }
       break;
     }
-    const canFallback = index < models.length - 1 && (lastStatus === 0 || [400, 404, 429, 500, 502, 503, 504].includes(lastStatus));
+    const next = attempts[index + 1];
+    const sameKey = next && next.keyIndex === attempt.keyIndex;
+    // Within one key every configured model is worth a turn; moving to the next
+    // key is only justified by quota or availability failures, never by a bad request.
+    const canFallback = next && (sameKey
+      ? (lastStatus === 0 || [400, 404, 429, 500, 502, 503, 504].includes(lastStatus))
+      : (lastStatus === 0 || [429, 500, 502, 503, 504].includes(lastStatus)));
     if (canFallback) {
-      console.warn(`Gemini model ${model} failed (${lastStatus || lastReason}); trying ${models[index + 1]}`);
+      console.warn(`Gemini ${attempt.isUserKey ? 'saved key' : 'server key'} model ${model} failed (${lastStatus || lastReason}); trying the next option`);
       continue;
     }
     break;
   }
   if (emptyAnswer) return json(200, { word: '' });
   console.error(`${wordMode ? 'Word lookup' : 'Page translation'} Gemini request failed:`, lastStatus || 'network', lastReason);
-  if ([401, 403].includes(lastStatus)) return json(502, { error: message(code, 'keyRejected') });
+  if ([401, 403].includes(lastStatus)) return json(502, { error: message(code, lastKeyWasUser ? 'keyRejectedUser' : 'keyRejected') });
   if (lastStatus === 404) return json(502, { error: message(code, 'modelMissing') });
   if (lastStatus === 429) return json(429, { error: message(code, 'busy') });
   if (lastReason === 'request timed out') return json(504, { error: message(code, 'timedOut') });
+  if (lastStatus === 400 && lastKeyWasUser && /api key/i.test(lastReason)) return json(502, { error: message(code, 'keyRejectedUser') });
   if (lastStatus) return json(502, { error: message(code, 'badStatus', lastStatus) });
   return json(502, { error: message(code, 'unreachable') });
 }

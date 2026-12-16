@@ -217,14 +217,19 @@ function claudeProvider(name, url, headers) {
   };
 }
 
-// Order: your own Gemini key first, then Netlify AI Gateway (Gemini, then Claude) as backups.
-function buildProviders() {
+// Order: the reader's own Gemini key first, then the deployment's Gemini key, then
+// Netlify AI Gateway (Gemini, then Claude) as backups.
+function buildProviders(userGeminiKey) {
   const env = process.env;
   const list = [];
   const trim = u => String(u).replace(/\/+$/, '');
-  if (env.GEMINI_API_KEY) {
-    list.push(geminiProvider('Gemini', trim(env.GOOGLE_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com'),
-      { 'x-goog-api-key': env.GEMINI_API_KEY }));
+  const base = trim(env.GOOGLE_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com');
+  const userKey = String(userGeminiKey || '').trim();
+  if (userKey) {
+    list.push(geminiProvider('Gemini (your key)', base, { 'x-goog-api-key': userKey }));
+  }
+  if (env.GEMINI_API_KEY && env.GEMINI_API_KEY !== userKey) {
+    list.push(geminiProvider('Gemini', base, { 'x-goog-api-key': env.GEMINI_API_KEY }));
   }
   if (env.NETLIFY_AI_GATEWAY_URL && env.NETLIFY_AI_GATEWAY_KEY) {
     const gw = trim(env.NETLIFY_AI_GATEWAY_URL);
@@ -248,13 +253,14 @@ export async function handleSummarize(req) {
     if (!allowedOrigin(origin, allowed)) return json(403, { error: 'Origin not allowed.' });
   }
 
-  const providers = buildProviders();
+  let data;
+  try { data = JSON.parse((await req.text()) || '{}'); } catch { return json(400, { error: 'Bad request.' }); }
+
+  const providers = buildProviders(data.geminiApiKey);
   if (!providers.length) {
     return json(503, { error: 'No AI provider key is configured. Add GEMINI_API_KEY to this Vercel project for the Production environment, then redeploy.' });
   }
 
-  let data;
-  try { data = JSON.parse((await req.text()) || '{}'); } catch { return json(400, { error: 'Bad request.' }); }
   const isBook = data.kind === 'book';
   const url = String(data.url || '');
   const title = String(data.title || '').slice(0, 400);
@@ -321,6 +327,13 @@ export async function handleSummarize(req) {
       lastFailure = { provider: p.name, status: 0, code: 'EMPTY_RESPONSE', reason: 'no text returned' };
       console.error(p.name, 'returned an empty summary');
     } catch (e) {
+      // A rejected saved key is a settings problem, not a quota problem — say so
+      // instead of quietly spending the shared key's quota on the same request.
+      // Gemini reports a bad key as HTTP 400 ("API key not valid"), not 401.
+      if (p.name === 'Gemini (your key)' && ([401, 403].includes(e.status)
+        || (e.status === 400 && /api key/i.test(String(e.message || ''))))) {
+        return json(502, { error: 'The Gemini API key in Account settings was rejected. Update or remove it there.' });
+      }
       if (e.status === 429) sawRateLimit = true;
       lastFailure = { provider: p.name, status: e.status || 0, code: e.code || '', reason: e.reason || '' };
       console.error(p.name, 'failed', e.status || '', String(e.message || e).slice(0, 300));
