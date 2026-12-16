@@ -2,7 +2,7 @@
 
 ## Build & deploy rules (user preference)
 
-- For code changes, commit and push to `main` (the website deploys from there). Do NOT build the Android APK unless the user explicitly asks (e.g. "build the app").
+- Do NOT commit or push changes unless the user explicitly asks for it in the conversation. The website deploys from `main`, but never treat that as permission — wait for an explicit request before any `git commit` or `git push`. Do NOT build the Android APK unless the user explicitly asks (e.g. "build the app").
 - Only run `npm run build` / `npx cap sync` / `gradlew assembleDebug` when a mobile build is requested.
 
 ## Useful commands
