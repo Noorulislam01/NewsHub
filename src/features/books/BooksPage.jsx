@@ -2333,6 +2333,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [folderDeleting, setFolderDeleting] = useState(false);
   const [selectedId, setSelectedId] = useState('');
   const [bookPendingRemoval, setBookPendingRemoval] = useState(null);
+  const [addBookDialogOpen, setAddBookDialogOpen] = useState(false);
+  const [selectedBookIds, setSelectedBookIds] = useState([]);
+  const [addingBooks, setAddingBooks] = useState(false);
   const [openingBook, setOpeningBook] = useState(null);
   const [documentHandle, setDocumentHandle] = useState(null);
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
@@ -3099,6 +3102,32 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       setFolderDialogBook(null);
     }
     setFolderSaving(false);
+  }
+
+  function openAddBookDialog() {
+    setSelectedBookIds([]);
+    setAddBookDialogOpen(true);
+  }
+
+  async function addBooksToFolder(event) {
+    event.preventDefault();
+    if (!supabase || !authUser || !activeFolder || selectedBookIds.length === 0) return;
+    setAddingBooks(true);
+    setError('');
+    const memberships = selectedBookIds.map(bookId => ({ book_id: bookId, folder_id: activeFolder.id, user_id: authUser.id }));
+    const { error } = await supabase.from('user_book_folder_memberships').insert(memberships);
+    if (error) setError(friendlyError(error));
+    else {
+      setBooks(current => current.map(book => {
+        if (selectedBookIds.includes(book.id)) {
+          return { ...book, folder_ids: [...(book.folder_ids || []), activeFolder.id] };
+        }
+        return book;
+      }));
+      setAddBookDialogOpen(false);
+      setSelectedBookIds([]);
+    }
+    setAddingBooks(false);
   }
   const animatePageFlip = useCallback((direction, mode, tone = 'original') => {
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
@@ -4868,7 +4897,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>}
           </div>
         </article>)}</div>
-        {!embedded && <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading books' : `Upload books to ${activeFolderName}`} title={busy ? 'Uploading books' : 'Upload books'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>}
+        {!embedded && <div className="reader-library-actions">
+          {activeFolderId !== 'all' && activeFolderId !== 'folders' && <button className="reader-library-add-btn" type="button" onClick={openAddBookDialog} disabled={busy || addingBooks} aria-label="Add existing books"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>}
+          <button className="reader-library-upload" type="button" onClick={() => fileInput.current?.click()} disabled={busy} aria-label={busy ? 'Uploading books' : `Upload books to ${activeFolderName}`} title={busy ? 'Uploading books' : 'Upload books'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5h10a4 4 0 0 0 .4-8 6 6 0 0 0-11.5-1.2 4.6 4.6 0 0 0 1.1 9.2Z"/><path d="M12 16V10m0 0-2.8 2.8M12 10l2.8 2.8"/></svg></button>
+        </div>}
         </>}
       </>}
     </> : <>
@@ -5151,6 +5183,31 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           </div>
           <div className="account-confirm-actions"><button className="btn" type="button" onClick={() => setFolderManagementOpen(false)} disabled={folderUpdating || folderDeleting}>Done</button></div>
         </section>
+      </div>,
+      document.body
+    )}
+    {addBookDialogOpen && createPortal(
+      <div className="auth-overlay account-confirm-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !addingBooks) { setAddBookDialogOpen(false); setSelectedBookIds([]); } }}>
+        <form className="auth-dialog account-confirm-dialog reader-folder-dialog" role="dialog" aria-modal="true" onSubmit={addBooksToFolder} aria-labelledby="addBookTitle">
+          <button className="auth-close" type="button" aria-label="Close" onClick={() => { if (!addingBooks) { setAddBookDialogOpen(false); setSelectedBookIds([]); } }} disabled={addingBooks}>×</button>
+          <div className="account-confirm-heading"><div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14"/></svg></div><h2 id="addBookTitle">Add existing books</h2></div>
+          <p className="auth-intro">Select books from <strong>All Books</strong> to add to <strong>{activeFolderName}</strong>.</p>
+          {error && <p className="reader-error" role="alert">{error}</p>}
+          {(() => {
+            const booksNotInFolder = books.filter(book => !visibleBooks.some(vb => vb.id === book.id));
+            if (booksNotInFolder.length === 0) return <p className="reader-folder-empty">All books are already in this folder.</p>;
+            return <div className="reader-folder-checklist" aria-label="Available books">
+              {booksNotInFolder.map(book => <label className="reader-folder-checkbox" key={book.id}>
+                <input type="checkbox" checked={selectedBookIds.includes(book.id)} onChange={event => setSelectedBookIds(current => event.target.checked ? [...new Set([...current, book.id])] : current.filter(id => id !== book.id))} />
+                <span>{book.title}</span>
+              </label>)}
+            </div>;
+          })()}
+          <div className="account-confirm-actions">
+            <button className="btn" type="button" onClick={() => { setAddBookDialogOpen(false); setSelectedBookIds([]); }} disabled={addingBooks}>Cancel</button>
+            <button className="btn primary" type="submit" disabled={addingBooks || selectedBookIds.length === 0}>{addingBooks ? 'Adding…' : `Add ${selectedBookIds.length} book${selectedBookIds.length === 1 ? '' : 's'}`}</button>
+          </div>
+        </form>
       </div>,
       document.body
     )}
