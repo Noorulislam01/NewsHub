@@ -24,6 +24,7 @@ export default function ToolsPage({ authUser, theme, onThemeChange, textFont, te
   const [geminiKeySet, setGeminiKeySet] = useState(() => Boolean(getUserGeminiKey()));
   const [geminiKeyLast4, setGeminiKeyLast4] = useState(() => getUserGeminiKey().slice(-4));
   const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [geminiKeyOpen, setGeminiKeyOpen] = useState(false);
   const [geminiKeyFeedback, setGeminiKeyFeedback] = useState('');
   const feedbackTimer = useRef(null);
   const geminiKeyTimer = useRef(null);
@@ -85,6 +86,7 @@ export default function ToolsPage({ authUser, theme, onThemeChange, textFont, te
     setGeminiKeyLast4(saved.slice(-4));
     setGeminiKeyDraft('');
     setShowGeminiKey(false);
+    setGeminiKeyOpen(false);
     flashGeminiKeyFeedback(saved ? 'API key saved on this device.' : 'API key removed — using the shared app key.');
   }
 
@@ -174,47 +176,58 @@ export default function ToolsPage({ authUser, theme, onThemeChange, textFont, te
       </div>
       <h2 className="tools-page-group-heading">AI</h2>
       <div className="tools-page-apikey-card">
-        <div className="tools-page-apikey-head">
+        <button
+          className={`tools-page-apikey-head${geminiKeyOpen ? ' is-open' : ''}`}
+          type="button"
+          aria-expanded={geminiKeyOpen}
+          aria-controls="geminiKeyPanel"
+          onClick={() => setGeminiKeyOpen(current => !current)}
+        >
           <span className="tools-page-icon"><ActionIcon type="ai" /></span>
           <span className="tools-page-pref-copy">
             <strong>Gemini API key</strong>
             <small>{geminiKeySet ? `Your key is active ····${geminiKeyLast4}` : 'Optional — run AI features on your own quota'}</small>
           </span>
           <span className={`tools-page-apikey-badge${geminiKeySet ? ' is-active' : ''}`}>{geminiKeySet ? 'Your key' : 'Shared key'}</span>
-        </div>
-        <div className="tools-page-apikey-body">
-          <div className="tools-page-apikey-field">
-            <input
-              type={showGeminiKey ? 'text' : 'password'}
-              value={geminiKeyDraft}
-              onChange={event => setGeminiKeyDraft(event.target.value)}
-              onKeyDown={event => { if (event.key === 'Enter') saveGeminiKey(); }}
-              placeholder={geminiKeySet ? 'Paste a new key to replace it' : 'Paste your Gemini API key'}
-              aria-label="Gemini API key"
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <button
-              className="tools-page-apikey-toggle"
-              type="button"
-              onClick={() => setShowGeminiKey(current => !current)}
-              aria-label={showGeminiKey ? 'Hide API key' : 'Show API key'}
-              aria-pressed={showGeminiKey}
-            >
-              {showGeminiKey
-                ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 3l18 18" /><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3 7 10 7a10.7 10.7 0 0 0 4.4-.9" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></svg>
-                : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>}
-            </button>
+          <span className="tools-page-apikey-chevron" aria-hidden="true">›</span>
+        </button>
+        <div className={`tools-page-apikey-collapse${geminiKeyOpen ? ' is-open' : ''}`}>
+          <div className="tools-page-apikey-collapse-inner">
+            <div className="tools-page-apikey-body" id="geminiKeyPanel">
+              <div className="tools-page-apikey-field">
+                <input
+                  type={showGeminiKey ? 'text' : 'password'}
+                  value={geminiKeyDraft}
+                  onChange={event => setGeminiKeyDraft(event.target.value)}
+                  onKeyDown={event => { if (event.key === 'Enter') saveGeminiKey(); }}
+                  placeholder={geminiKeySet ? 'Paste a new key to replace it' : 'Paste your Gemini API key'}
+                  aria-label="Gemini API key"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  className="tools-page-apikey-toggle"
+                  type="button"
+                  onClick={() => setShowGeminiKey(current => !current)}
+                  aria-label={showGeminiKey ? 'Hide API key' : 'Show API key'}
+                  aria-pressed={showGeminiKey}
+                >
+                  {showGeminiKey
+                    ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 3l18 18" /><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3 7 10 7a10.7 10.7 0 0 0 4.4-.9" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></svg>
+                    : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>}
+                </button>
+              </div>
+              <div className="tools-page-apikey-actions">
+                <button className="tools-page-apikey-save" type="button" onClick={saveGeminiKey} disabled={!geminiKeyDraft.trim()}>{geminiKeySet ? 'Replace key' : 'Save key'}</button>
+                {geminiKeySet && <button className="tools-page-apikey-remove" type="button" onClick={clearGeminiKey}>Remove</button>}
+              </div>
+            </div>
+            <p className="tools-page-apikey-note">
+              Stored only on this device and sent with AI requests, so features run on your key's quota. Without a key, the app's shared key is used.
+              {' '}<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Get a free Gemini key</a>
+            </p>
           </div>
-          <div className="tools-page-apikey-actions">
-            <button className="tools-page-apikey-save" type="button" onClick={saveGeminiKey} disabled={!geminiKeyDraft.trim()}>{geminiKeySet ? 'Replace key' : 'Save key'}</button>
-            {geminiKeySet && <button className="tools-page-apikey-remove" type="button" onClick={clearGeminiKey}>Remove</button>}
-          </div>
         </div>
-        <p className="tools-page-apikey-note">
-          Stored only on this device and sent with AI requests, so features run on your key's quota. Without a key, the app's shared key is used.
-          {' '}<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Get a free Gemini key</a>
-        </p>
         {geminiKeyFeedback && <p className="tools-page-feedback" role="status" aria-live="polite">{geminiKeyFeedback}</p>}
       </div>
       <h2 className="tools-page-group-heading">App</h2>
