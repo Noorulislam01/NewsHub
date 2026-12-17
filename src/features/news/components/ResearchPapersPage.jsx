@@ -22,6 +22,8 @@ const DEFAULT_PAGE_SIZE = 20;
 const PAGE_BUTTON_COUNT = 5;
 const RESEARCH_CACHE_KEY = 'onh_research_results_v1';
 const RESEARCH_VIEW_KEY = 'onh_research_view_v1';
+// Session-scoped, like the News category: survives a refresh, resets on a fresh start.
+const RESEARCH_SUBJECT_KEY = 'onh_research_subject';
 // Mirrors the toggleable upstream repositories in api/research.mjs.
 const RESEARCH_SOURCES = [
   { id: 'openalex', name: 'OpenAlex' },
@@ -62,6 +64,23 @@ function writeResearchCache(requestKey, result) {
   }
 }
 
+function readSessionSubject() {
+  try {
+    const saved = window.sessionStorage.getItem(RESEARCH_SUBJECT_KEY);
+    return SUBJECTS.some(item => item.id === saved) ? saved : 'all';
+  } catch {
+    return 'all';
+  }
+}
+
+function writeSessionSubject(subject) {
+  try {
+    window.sessionStorage.setItem(RESEARCH_SUBJECT_KEY, subject);
+  } catch {
+    // Keep the research subject usable when browser storage is unavailable.
+  }
+}
+
 function readResearchView() {
   try {
     const value = JSON.parse(window.localStorage.getItem(RESEARCH_VIEW_KEY) || '{}');
@@ -72,20 +91,20 @@ function readResearchView() {
       ? value.visibleSubjects.filter(id => SUBJECTS.some(item => item.id === id))
       : [];
     return {
-      subject: SUBJECTS.some(item => item.id === value?.subject) ? value.subject : 'all',
+      subject: readSessionSubject(),
       query: typeof value?.query === 'string' ? value.query.slice(0, 180) : '',
       sources: sources.length ? sources : ALL_RESEARCH_SOURCE_IDS.slice(),
       visibleSubjects: visibleSubjects.length ? visibleSubjects : ALL_RESEARCH_SUBJECT_IDS.slice(),
       range: RESEARCH_DATE_RANGES.some(item => item.id === value?.range) ? value.range : 'latest'
     };
   } catch {
-    return { subject: 'all', query: '', sources: ALL_RESEARCH_SOURCE_IDS.slice(), visibleSubjects: ALL_RESEARCH_SUBJECT_IDS.slice(), range: 'latest' };
+    return { subject: readSessionSubject(), query: '', sources: ALL_RESEARCH_SOURCE_IDS.slice(), visibleSubjects: ALL_RESEARCH_SUBJECT_IDS.slice(), range: 'latest' };
   }
 }
 
-function writeResearchView(subject, query, sources, visibleSubjects, range) {
+function writeResearchView(query, sources, visibleSubjects, range) {
   try {
-    window.localStorage.setItem(RESEARCH_VIEW_KEY, JSON.stringify({ subject, query, sources, visibleSubjects, range }));
+    window.localStorage.setItem(RESEARCH_VIEW_KEY, JSON.stringify({ query, sources, visibleSubjects, range }));
   } catch {
     // Keep the research view usable when browser storage is unavailable.
   }
@@ -328,7 +347,10 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
   }, [searchOpen]);
 
   useEffect(() => {
-    if (!libraryMode) writeResearchView(subject, query, enabledSources, visibleSubjects, dateRange);
+    if (!libraryMode) {
+      writeResearchView(query, enabledSources, visibleSubjects, dateRange);
+      writeSessionSubject(subject);
+    }
   }, [subject, query, enabledSources, visibleSubjects, dateRange, libraryMode]);
 
   // The active subject must always be one of the visible tabs — if the filter
