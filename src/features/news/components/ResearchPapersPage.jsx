@@ -623,7 +623,6 @@ export default function ResearchPapersPage({ hidden = false, enabled = true, ref
         <span className="pagination-status" aria-live="polite">Page {currentPage} of {pageCount}</span>
       </nav>}
       {!libraryMode && loading && papers.length > 0 && <p className="research-source-note" role="status">Updating papers…</p>}
-      {!libraryMode && <p className="research-disclaimer">Research records link to their original repositories or publishers. Preprints are not necessarily peer reviewed.</p>}
       {filtersOpen && createPortal(
         <div className="filter-dialog-layer">
           <button className="filter-dialog-backdrop" type="button" aria-label="Cancel and close filters" onClick={() => setFiltersOpen(false)} />
