@@ -28,6 +28,15 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/epub+zip" />
+            </intent-filter>
+
+            <!-- Some file managers hand over PDF/EPUB files as generic binary data. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" android:pathPattern=".*\\.pdf" />
+                <data android:mimeType="application/octet-stream" android:pathPattern=".*\\.epub" />
             </intent-filter>
 
         </activity>

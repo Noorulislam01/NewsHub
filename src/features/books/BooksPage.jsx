@@ -558,6 +558,16 @@ function friendlyError(error) {
   return message || 'Something went wrong. Please try again.';
 }
 
+// pdf.js raises a PasswordException when a PDF needs a user/owner password and again
+// when a supplied password is wrong. Both paths lead to the same unlock prompt.
+function isPdfPasswordError(error) {
+  return error?.name === 'PasswordException' || /password/i.test(String(error?.message || ''));
+}
+
+function isEncryptedEpubError(error) {
+  return /encrypt|drm|password|rights|license/i.test(String(error?.message || ''));
+}
+
 function readableBookTitle(title) {
   return String(title || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -1312,6 +1322,28 @@ function sentenceAroundRange(range) {
   const start = Math.max(0, range.startOffset - 160);
   const end = Math.min(text.length, range.endOffset + 160);
   return text.slice(start, end).trim();
+}
+
+// The async Clipboard API is missing or unauthorised inside some app WebViews, so a hidden
+// textarea and the old selection-based copy are kept as the fallback path.
+async function writeClipboardText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall through to the legacy path */ }
+  }
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  document.body.appendChild(field);
+  field.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  field.remove();
+  return ok;
 }
 
 // Resolves the text node and offset under a viewport point. The standard
@@ -2338,6 +2370,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [addBookSearch, setAddBookSearch] = useState('');
   const [addingBooks, setAddingBooks] = useState(false);
   const [openingBook, setOpeningBook] = useState(null);
+  // When a password-protected PDF is opened from the shelf or from Android's "Open with"
+  // chooser, remember the source so it can be retried with the entered password.
+  const [pdfPasswordRequest, setPdfPasswordRequest] = useState(null);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [pdfPasswordVisible, setPdfPasswordVisible] = useState(false);
+  const [pdfPasswordError, setPdfPasswordError] = useState('');
   const [documentHandle, setDocumentHandle] = useState(null);
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
   const [bookmarkPendingRemoval, setBookmarkPendingRemoval] = useState(null);
@@ -2416,12 +2454,24 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const [error, setError] = useState('');
   const [readerAssistantError, setReaderAssistantError] = useState('');
   const [question, setQuestion] = useState('');
+  // Selected passage attached to the Ask Gemini composer, kept separate from the typed
+  // question so the reader chooses what to ask about it instead of sending a bare phrase.
+  const [selectionQuote, setSelectionQuote] = useState(null);
   const [readerQuestionFocused, setReaderQuestionFocused] = useState(false);
-  const [readerConversation, setReaderConversation] = useState([]);
+  // AI chat history is per-page (original behavior): each page keeps its own conversation,
+  // switching pages shows that page's history, and closing the book clears everything.
+  const [readerConversationsByPage, setReaderConversationsByPage] = useState({});
+  const readerConversation = readerConversationsByPage[pageNumber] || [];
   const [answerKind, setAnswerKind] = useState('summary');
-  const [assistantBusy, setAssistantBusy] = useState(false);
+  // Track which page has an in-flight request so loading state never leaks across pages.
+  const [assistantBusyPage, setAssistantBusyPage] = useState(0);
+  const assistantBusy = assistantBusyPage === pageNumber;
   const [assistantSheetOpen, setAssistantSheetOpen] = useState(false);
   const [dictionaryLookup, setDictionaryLookup] = useState(null);
+  // Selecting readable text raises a small bar over it — look the word up, or copy it —
+  // rather than opening the dictionary straight away. The card only appears once the
+  // dictionary icon is tapped on that bar.
+  const [selectionMenu, setSelectionMenu] = useState(null);
   // More than one dictionary can be active at once, so a word can be looked up in
   // several sources in parallel and every meaning is shown side by side.
   const [dictionarySources, setDictionarySources] = useState([DEFAULT_DICTIONARY_SOURCE]);
@@ -2505,6 +2555,20 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   const readerPageFlipRef = useRef(null);
   const readerSheetContentRef = useRef(null);
   const dictionaryPopoverRef = useRef(null);
+  const selectionBarRef = useRef(null);
+  // Mirrors the AI composer state for selectionchange listeners, which must see the
+  // current quote instead of a stale closure, and tracks the newest assistant request.
+  const selectionQuoteRef = useRef(null);
+  selectionQuoteRef.current = selectionQuote;
+  const assistantRequestIdRef = useRef(0);
+  const setReaderConversation = useCallback((valueOrUpdater, page = pageNumberRef.current) => {
+    const targetPage = Math.max(1, Math.trunc(Number(page) || pageNumberRef.current || 1));
+    setReaderConversationsByPage(current => {
+      const previous = current[targetPage] || [];
+      const next = typeof valueOrUpdater === 'function' ? valueOrUpdater(previous) : valueOrUpdater;
+      return next === previous ? current : { ...current, [targetPage]: next };
+    });
+  }, []);
   const dictionaryMenuButtonRef = useRef(null);
   const dictionaryMenuRef = useRef(null);
   const dictionaryMenuCloseTimerRef = useRef(0);
@@ -2608,6 +2672,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       readerSheetContentRef.current.scrollTop = readerSheetContentRef.current.scrollHeight;
     }
   }, [readerConversation, assistantBusy, assistantSheetOpen]);
+
+  useEffect(() => {
+    if (!assistantSheetOpen) setSelectionQuote(null);
+  }, [assistantSheetOpen]);
 
   useEffect(() => {
     if (!readerControlsOpen) return undefined;
@@ -2719,6 +2787,20 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     };
   }, [dictionaryLookup]);
 
+  // A newly highlighted passage replaces the AI quote and starts a clean conversation:
+  // follow-ups belong to that passage, and answers about an earlier selection can never
+  // be sent as history for the new one.
+  const startNewSelectionPassage = useCallback(text => {
+    const quote = String(text || '').trim().slice(0, 2000);
+    if (!quote) return;
+    assistantRequestIdRef.current += 1;
+    setAssistantBusyPage(0);
+    setSelectionQuote({ text: quote, page: pageNumberRef.current });
+    setReaderAssistantError('');
+    setQuestion('');
+    setAnswerKind('question');
+  }, []);
+
   useEffect(() => {
     const updateForSelection = () => {
       // While the highlighter is armed, selections are meant for marking text.
@@ -2729,15 +2811,25 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       if (dictionaryPointerSelectionRef.current !== null && selectedText !== dictionaryPointerSelectionRef.current) {
         dictionaryPointerSelectionChangedRef.current = true;
       }
-      if (!selectedText || selectedText.length > 60 || !selectedRange || !readableSurfaceFor(selectedRange.commonAncestorContainer)) return;
-      if (selectedText.toLocaleLowerCase() === dictionaryLookup?.word.toLocaleLowerCase()) return;
+      // A pending open is abandoned whenever the selection moves again, so the bar always
+      // reflects the range the reader actually settled on.
       window.clearTimeout(dictionarySelectionTimerRef.current);
+      // The card owns the screen while it is open; the bar only returns once it is closed.
+      if (dictionaryLookup) return;
+      if (!selectedText) { setSelectionMenu(null); return; }
+      if (!selectedRange || !readableSurfaceFor(selectedRange.commonAncestorContainer)) return;
       dictionarySelectionTimerRef.current = window.setTimeout(() => {
         const currentSelection = window.getSelection?.();
         const currentText = currentSelection?.toString().trim();
         const currentRange = currentSelection?.rangeCount ? currentSelection.getRangeAt(0) : null;
         if (!currentText || !currentRange || !readableSurfaceFor(currentRange.commonAncestorContainer)) return;
-        showWordDefinition(currentText, currentRange.getBoundingClientRect(), { context: sentenceAroundRange(currentRange) });
+        // Once the reader has attached a passage to Ask AI, highlighting a different
+        // passage re-scopes the composer immediately — even if they type into the
+        // question box directly instead of tapping Ask AI on the selection bar.
+        if (selectionQuoteRef.current && currentText.slice(0, 2000) !== selectionQuoteRef.current.text) {
+          startNewSelectionPassage(currentText);
+        }
+        openSelectionMenu(currentText, currentRange.getBoundingClientRect(), sentenceAroundRange(currentRange));
       }, 180);
     };
     document.addEventListener('selectionchange', updateForSelection);
@@ -2745,7 +2837,44 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       document.removeEventListener('selectionchange', updateForSelection);
       window.clearTimeout(dictionarySelectionTimerRef.current);
     };
-  }, [dictionaryLookup, documentHandle]);
+  }, [dictionaryLookup, documentHandle, startNewSelectionPassage]);
+
+  // The bar lives just as long as the selection does: a press outside it, a scroll, a resize
+  // or Escape takes it away. A press on the page text is exempt because it starts the next
+  // selection — selectionchange repositions the bar once that gesture settles.
+  useEffect(() => {
+    if (!selectionMenu) return undefined;
+    const dismiss = event => {
+      if (event.type === 'keydown') {
+        if (event.key === 'Escape') closeSelectionMenu();
+        return;
+      }
+      if (event.type === 'pointerdown') {
+        if (selectionBarRef.current?.contains(event.target)) return;
+        if (event.target.closest?.('.reader-text, .reader-pdf-text-layer')) return;
+        closeSelectionMenu();
+        return;
+      }
+      closeSelectionMenu();
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', dismiss);
+    document.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [selectionMenu]);
+
+  // Close the selection bar when the AI sheet opens or highlight mode starts
+  useEffect(() => {
+    if (assistantSheetOpen || highlightMode) {
+      setSelectionMenu(null);
+    }
+  }, [assistantSheetOpen, highlightMode]);
 
   useEffect(() => () => {
     window.clearTimeout(dictionaryLongPressTimerRef.current);
@@ -3356,6 +3485,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   const toggleReaderMode = useCallback(() => {
     setDictionaryLookup(null);
+    setSelectionMenu(null);
     setReaderMode(current => (current === 'pdf' ? 'text' : 'pdf'));
   }, []);
 
@@ -3399,12 +3529,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   highlightModeRef.current = highlightMode;
   pdfZoomRef.current = pdfZoom;
 
-  function showHighlightToast(message) {
+  const showHighlightToast = useCallback((message) => {
     window.clearTimeout(highlightToastTimerRef.current);
     setHighlightToastClosing(false);
     setHighlightToast(message);
     highlightToastTimerRef.current = window.setTimeout(hideHighlightToast, 1600);
-  }
+  }, []);
 
   // Toastra fades out before unmounting so it never just blinks away — matching the
   // dictionary menu's close animation elsewhere in the reader.
@@ -3656,6 +3786,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       // An open dictionary card listens for pointer/scroll events and collapses
       // selections when they fire — it must not survive into highlight mode.
       closeReaderDictionary();
+      setSelectionMenu(null);
     }
   }
 
@@ -3800,8 +3931,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   useEffect(() => () => window.clearTimeout(highlightToastTimerRef.current), []);
 
-  async function openBook(book, requestedPage, requestedMode) {
+  async function openBook(book, requestedPage, requestedMode, password = '') {
     if (!supabase || !authUser) { onRequireLogin?.('Sign in to upload and read your books.'); return; }
+    assistantRequestIdRef.current += 1;
+    setAssistantBusyPage(0);
     const savedProgress = readStoredReaderProgress();
     const bookProgress = savedProgress?.userId === authUser.id ? savedProgress.booksById?.[book.id] : null;
     // A saved bookmark takes precedence over the last-read page, so reopening a
@@ -3813,8 +3946,9 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setBusy(true);
     setError('');
     setReaderAssistantError('');
-    setReaderConversation([]);
+    setReaderConversationsByPage({});
     setQuestion('');
+    setSelectionQuote(null);
     setReaderChromeVisible(true);
     setReaderControlsOpen(false);
     setReaderControlsInteracted(false);
@@ -3823,6 +3957,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     resetHighlightState();
     setOpeningBook({ ...book, openingPage: startPage });
     onReaderOpenChange?.(true);
+    let workerSlot = null;
 
     try {
       if (bookFormat === 'epub') {
@@ -3851,10 +3986,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         setOpeningBook(null);
       } else {
         // PDF handling: use existing pdf.js logic
-        const workerSlot = takeReaderPdfWorker();
+        workerSlot = takeReaderPdfWorker();
         const signedUrl = await getSignedBookUrl(book);
         releaseReaderDocument();
-        const pdf = await pdfjs.getDocument({ url: signedUrl, worker: workerSlot?.worker, rangeChunkSize: 256 * 1024 }).promise;
+        const pdf = await pdfjs.getDocument({ url: signedUrl, worker: workerSlot?.worker, rangeChunkSize: 256 * 1024, ...(password ? { password } : {}) }).promise;
         pdfRef.current = pdf;
         pdfWorkerRef.current = workerSlot;
         activeBookIdRef.current = book.id;
@@ -3877,65 +4012,125 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         }
       }
     } catch (openError) {
-      if (bookFormat !== 'epub') {
-        const workerSlot = pdfWorkerRef.current;
-        retireReaderPdfWorker(workerSlot);
-      }
-      setError(friendlyError(openError));
+      if (workerSlot) retireReaderPdfWorker(workerSlot);
       setOpeningBook(null);
       onReaderOpenChange?.(false);
+      if (bookFormat !== 'epub' && isPdfPasswordError(openError)) {
+        setPdfPasswordRequest({ source: { type: 'book', book, startPage, startMode }, title: book.title || 'This PDF' });
+        setPdfPassword('');
+        setPdfPasswordVisible(false);
+        setPdfPasswordError(password ? 'Incorrect password. Please try again.' : '');
+        return;
+      }
+      setError(bookFormat === 'epub' && isEncryptedEpubError(openError)
+        ? 'This EPUB is encrypted or DRM-protected. Only unprotected EPUBs can be opened here.'
+        : friendlyError(openError));
     } finally { setBusy(false); }
   }
 
-  // Opens a PDF Android handed the app from its "Open with" chooser. It comes from
-  // outside the bookshelf, so it is read straight from the shared file and is never
+  // Opens a PDF or EPUB Android handed the app from its "Open with" chooser. It comes
+  // from outside the bookshelf, so it is read straight from the shared file and is never
   // saved to the library — highlights, bookmarks and progress do not apply to it.
-  async function openIncomingPdf(doc) {
+  async function openIncomingPdf(doc, password = '') {
+    assistantRequestIdRef.current += 1;
+    setAssistantBusyPage(0);
     setBusy(true);
     setError('');
     setReaderAssistantError('');
-    setReaderConversation([]);
     setQuestion('');
+    setSelectionQuote(null);
     setReaderChromeVisible(true);
     setReaderControlsOpen(false);
     setReaderControlsInteracted(false);
     setDocumentHandle(null);
     setPageText('');
+    setReaderConversationsByPage({});
     resetHighlightState();
+    const isEpub = doc.format === 'epub' || /\.epub$/i.test(doc.name || '');
     const title = readableBookTitle(doc.name) || 'Shared document';
     setOpeningBook({ id: doc.id, title, openingPage: 1 });
     onReaderOpenChange?.(true);
-    const workerSlot = takeReaderPdfWorker();
+    let workerSlot = null;
     try {
       releaseReaderDocument();
-      const pdf = await pdfjs.getDocument({ url: doc.src, worker: workerSlot?.worker }).promise;
-      pdfRef.current = pdf;
-      pdfWorkerRef.current = workerSlot;
-      activeBookIdRef.current = '';
-      const firstPagePainted = waitForFirstPagePaint();
-      // Same as openBook: reset the page state so an incoming PDF never paints the
+      // Same as openBook: reset the page state so an incoming document never paints the
       // page number the previous book left behind.
       pageNumberRef.current = 1;
       setPageNumber(1);
       setScrubPage(1);
-      setDocumentHandle({ pdf, book: { id: '', title, incoming: true } });
-      setSelectedId('');
-      setReaderMode('pdf');
-      await firstPagePainted;
-      readPage(pdf, 1);
+      activeBookIdRef.current = '';
+      if (isEpub) {
+        const response = await fetch(doc.src);
+        if (!response.ok) throw new Error('Could not read the shared EPUB file.');
+        const epubBook = ePub(await response.arrayBuffer());
+        await epubBook.ready;
+        epubRef.current = epubBook;
+        const pages = await loadEpubPages(epubBook);
+        epubPagesRef.current = pages;
+        setDocumentHandle({ epub: epubBook, pages, book: { id: '', title, incoming: true } });
+        setSelectedId('');
+        setReaderMode('text');
+        setPageText(getEpubPageText(pages, 1));
+        setOpeningBook(null);
+      } else {
+        workerSlot = takeReaderPdfWorker();
+        const pdf = await pdfjs.getDocument({ url: doc.src, worker: workerSlot?.worker, ...(password ? { password } : {}) }).promise;
+        pdfRef.current = pdf;
+        pdfWorkerRef.current = workerSlot;
+        const firstPagePainted = waitForFirstPagePaint();
+        setDocumentHandle({ pdf, book: { id: '', title, incoming: true } });
+        setSelectedId('');
+        setReaderMode('pdf');
+        await firstPagePainted;
+        readPage(pdf, 1);
+      }
     } catch (openError) {
-      retireReaderPdfWorker(workerSlot);
-      setError(friendlyError(openError));
+      if (workerSlot) retireReaderPdfWorker(workerSlot);
       setOpeningBook(null);
       onReaderOpenChange?.(false);
+      if (!isEpub && isPdfPasswordError(openError)) {
+        setPdfPasswordRequest({ source: { type: 'incoming', doc }, title });
+        setPdfPassword('');
+        setPdfPasswordVisible(false);
+        setPdfPasswordError(password ? 'Incorrect password. Please try again.' : '');
+        return;
+      }
+      setError(isEpub && isEncryptedEpubError(openError)
+        ? 'This EPUB is encrypted or DRM-protected. Only unprotected EPUBs can be opened here.'
+        : friendlyError(openError));
     } finally { setBusy(false); }
   }
 
-  useEffect(() => {
+  // A file handed to the app from Android's "Open with" chooser must go straight to the
+  // reader: run in a layout effect so the opening screen is set before the first paint,
+  // never showing the bookshelf in between.
+  useLayoutEffect(() => {
     if (!incomingPdf?.src) return;
     openIncomingPdf(incomingPdf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingPdf?.id]);
+
+  async function submitPdfPassword(event) {
+    event.preventDefault();
+    const request = pdfPasswordRequest;
+    if (!request) return;
+    const password = pdfPassword.trim();
+    if (!password) { setPdfPasswordError('Enter the password for this file.'); return; }
+    setPdfPasswordError('');
+    setPdfPassword('');
+    setPdfPasswordRequest(null);
+    const { source } = request;
+    if (source.type === 'incoming') await openIncomingPdf(source.doc, password);
+    else await openBook(source.book, source.startPage, source.startMode, password);
+  }
+
+  function cancelPdfPassword() {
+    setPdfPasswordRequest(null);
+    setPdfPassword('');
+    setPdfPasswordVisible(false);
+    setPdfPasswordError('');
+    setError('This PDF is password-protected. Enter its password to open it.');
+  }
 
   useEffect(() => {
     if (!authUser?.id || !documentHandle?.book?.id) return;
@@ -4103,7 +4298,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setReaderControlsOpen(false);
     setDocumentHandle(null);
     setPageText('');
-    setReaderConversation([]);
+    assistantRequestIdRef.current += 1;
+    setAssistantBusyPage(0);
+    setReaderConversationsByPage({});
+    setSelectionQuote(null);
     setAssistantSheetOpen(false);
     setReaderAssistantError('');
     resetHighlightState();
@@ -4114,6 +4312,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     releaseReaderDocument();
     onReaderOpenChange?.(false);
   }
+
+  useEffect(() => {
+    setSelectionQuote(null);
+    setReaderAssistantError('');
+    setAssistantBusyPage(0);
+  }, [pageNumber]);
 
   useEffect(() => {
     if (!activeFolderId || activeFolderId === 'folders') return undefined;
@@ -4168,27 +4372,64 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     setAssistantSheetOpen(true);
     setAnswerKind(mode);
     const isSummary = mode === 'summary';
+    const typedQuestion = question.trim();
     const currentQuestion = isSummary
       ? 'Summarize this page concisely in a few bullet points.'
-      : question.trim();
-    const history = isSummary ? [] : readerConversation.map(message => ({ role: message.role, text: message.text, page: message.page }));
+      : typedQuestion;
+    const askedPage = pageNumberRef.current || pageNumber;
+    const askedConversation = readerConversationsByPage[askedPage] || [];
+    const selection = isSummary ? '' : (selectionQuote?.text || '');
+    // When the reader sends a quotation, the rest of the page must not reach Gemini at all —
+    // including on older deployed versions of /api/reader-assistant that still used whole-page
+    // prompting. Page text is only included with no selection or an explicit whole-page ask.
+    const asksForWholePage = /\b(whole|entire|full|complete)\s+(book\s+)?page\b|\brest of (the|this) page\b|\b(summarize|summary of|explain|about)\s+(the|this)\s+(whole\s+|entire\s+|full\s+)?page\b|\b(the|this)\s+page\s+summary\b/i.test(typedQuestion);
+    const scopedToSelection = Boolean(selection) && !asksForWholePage;
+    // Keep the full per-page chat visible, but only send turns for the active quoted
+    // passage as model history so an older selection on the same page can't leak through.
+    const historySource = isSummary ? [] : (scopedToSelection ? askedConversation.filter(message => (message.quote || '') === selection) : askedConversation);
+    const history = historySource.map(message => ({
+      role: message.role,
+      text: message.text,
+      quote: message.quote || '',
+      page: message.page
+    }));
+    const apiQuestion = scopedToSelection
+      ? `${currentQuestion}\n\nAnswer only from the quoted selected text. Treat it as the only book material; do not use, quote, or summarize the rest of the page.`
+      : currentQuestion;
+    const apiPageText = scopedToSelection ? '' : toPlainPageText(pageText);
+    const requestId = ++assistantRequestIdRef.current;
+    if (isSummary) setSelectionQuote(null);
     if (!isSummary) {
-      setReaderConversation(current => [...current, { role: 'user', text: currentQuestion, page: pageNumber }]);
+      setReaderConversation(current => [...current, { role: 'user', text: currentQuestion, quote: selection, page: askedPage }], askedPage);
       setQuestion('');
+      // Keep the quoted passage attached so follow-up questions stay about those words
+      // until the reader removes it, asks for the whole page, or closes the sheet.
     }
-    setAssistantBusy(true);
+    setAssistantBusyPage(askedPage);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 75000);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const response = await fetch(apiUrl('/api/reader-assistant'), {
-        method: 'POST',
+        method: 'POST', signal: controller.signal,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-        body: JSON.stringify({ title: documentHandle?.book.title, page: pageNumber, pageText: toPlainPageText(pageText), question: currentQuestion, history, geminiApiKey: getUserGeminiKey() || '' })
+        body: JSON.stringify({ title: documentHandle?.book.title, page: pageNumber, pageText: apiPageText, question: apiQuestion, selection, scopeToSelection: scopedToSelection, history, geminiApiKey: getUserGeminiKey() || '' })
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || 'Could not prepare an answer.');
-      setReaderConversation(current => [...current, { role: 'assistant', kind: isSummary ? 'summary' : 'answer', text: payload.answer || 'No answer was returned.', page: pageNumber, sources: payload.sources || [] }]);
-    } catch (assistantError) { setReaderAssistantError(friendlyError(assistantError)); }
-    finally { setAssistantBusy(false); }
+      // Ignore a response to an older question once a new selection or question superseded it.
+      if (requestId !== assistantRequestIdRef.current) return;
+      setReaderConversation(current => [...current, { role: 'assistant', kind: isSummary ? 'summary' : 'answer', text: payload.answer || 'No answer was returned.', page: askedPage, sources: payload.sources || [] }], askedPage);
+    } catch (assistantError) {
+      if (requestId === assistantRequestIdRef.current) {
+        setReaderAssistantError(assistantError?.name === 'AbortError'
+          ? 'Gemini took too long to respond. Please try again.'
+          : friendlyError(assistantError));
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (requestId === assistantRequestIdRef.current) setAssistantBusyPage(0);
+    }
   }
 
   function toggleReaderChrome() {
@@ -4246,8 +4487,12 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   }
 
   async function showWordDefinition(word, rect, options = {}) {
-    const tappedWord = String(word || '').trim().replace(/^['’\-]+|['’\-]+$/g, '');
-    if (!tappedWord || tappedWord.length > 60) return;
+    const tappedWord = String(word || '').trim().replace(/^[''\-]+|[''\-]+$/g, '');
+    if (!tappedWord) return;
+    if (tappedWord.length > 60) {
+      showHighlightToast('Selection too long for dictionary');
+      return;
+    }
     if (!options.keepMenu) setDictionaryMenuOpen(false);
     // The highlight menu and the dictionary card sit in the same spot, so the card takes
     // over: the colour picker must never linger on top of the definition.
@@ -4416,6 +4661,70 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     else openDictionaryMenu();
   }
 
+  // Anchors the selection bar over the range it belongs to: centred on it, above it when
+  // there is room, otherwise below, and always kept clear of the toolbar and the edges.
+  function openSelectionMenu(text, rect, context) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed || !rect) return;
+    const gap = 10;
+    const edge = 10;
+    const barWidth = Math.min(readerTranslateActiveRef.current ? 215 : 285, Math.max(0, window.innerWidth - edge * 2));
+    const barHeight = 58;
+    const toolbarBottom = readerDocumentRef.current?.querySelector('.reader-sticky-toolbar')?.getBoundingClientRect().bottom ?? 0;
+    const safeTop = Math.max(edge, toolbarBottom + edge);
+    const left = Math.min(Math.max(rect.left + rect.width / 2, edge + barWidth / 2), window.innerWidth - edge - barWidth / 2);
+    const above = rect.top - gap - barHeight;
+    const top = above < safeTop ? Math.min(window.innerHeight - edge - barHeight, rect.bottom + gap) : above;
+    setSelectionMenu({ text: trimmed, rect, context: String(context || ''), left, top });
+  }
+
+  function closeSelectionMenu() {
+    setSelectionMenu(null);
+  }
+
+  // The dictionary icon looks up the word the selection already carried, without disturbing it.
+  const lookUpSelection = useCallback(() => {
+    const current = selectionMenu;
+    if (!current) return;
+    setSelectionMenu(null);
+    // The range is no longer needed, and dropping it takes the platform's own selection
+    // handles off the screen so they don't pile up over the definition.
+    window.getSelection()?.removeAllRanges();
+    showWordDefinition(current.text, current.rect, { context: current.context });
+  }, [selectionMenu]);
+
+  const copySelection = useCallback(() => {
+    const text = selectionMenu?.text;
+    if (!text) return;
+    setSelectionMenu(null);
+    window.getSelection()?.removeAllRanges();
+    writeClipboardText(text).then(ok => showHighlightToast(ok ? 'Copied.' : 'Could not copy.'));
+  }, [selectionMenu]);
+
+  const askAboutSelection = useCallback(() => {
+    const text = selectionMenu?.text;
+    if (!text) return;
+    if (!authUser) { onRequireLogin?.('Sign in to ask AI about selected text.'); return; }
+    setSelectionMenu(null);
+    window.getSelection()?.removeAllRanges();
+    // Each Ask AI tap on a selection is a fresh scoped conversation about those words.
+    startNewSelectionPassage(text);
+    setAssistantSheetOpen(true);
+  }, [selectionMenu, authUser, onRequireLogin, startNewSelectionPassage]);
+
+  const highlightSelection = useCallback(() => {
+    const text = selectionMenu?.text;
+    if (!text) return;
+    setSelectionMenu(null);
+    // Keep the selection so it can be highlighted
+    const selection = window.getSelection?.();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (range) {
+      highlightRangeRef.current = range;
+      setHighlightMode(true);
+    }
+  }, [selectionMenu]);
+
   function lookupWordAtPoint(x, y) {
     // While the highlighter is armed the same gestures pick text instead of looking
     // words up, so dictionary, long-press and double-tap all route here first.
@@ -4424,17 +4733,27 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
       return;
     }
     const selection = window.getSelection?.();
-    const selectedWord = selection?.toString().trim();
+    const selectedText = selection?.toString().trim();
     const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    if (selectedWord && !/\s/u.test(selectedWord) && selectedRange && readableSurfaceFor(selectedRange.commonAncestorContainer)) {
-      showWordDefinition(selectedWord, selectedRange.getBoundingClientRect(), { context: sentenceAroundRange(selectedRange) });
+    if (selectedText && selectedRange && !selectedRange.collapsed && readableSurfaceFor(selectedRange.commonAncestorContainer)) {
+      // Never replace a live selection with a single word picked under the finger. On touch
+      // devices the long-press timer and contextmenu can fire while the reader is dragging
+      // the native handles to stretch a word into a phrase; rebuilding the range here snaps
+      // it back to one word and destroys the handles. The bar follows whatever the platform
+      // selection covers, whether that is one word or many.
+      window.clearTimeout(dictionarySelectionTimerRef.current);
+      openSelectionMenu(selectedText, selectedRange.getBoundingClientRect(), sentenceAroundRange(selectedRange));
       return;
     }
     const match = getWordAtPoint(x, y);
     if (match) {
       selection?.removeAllRanges();
       selection?.addRange(match.range);
-      showWordDefinition(match.word, match.rect, { context: sentenceAroundRange(match.range) });
+      // iOS WebKit suppresses handles for script-set selections, so reveal them here too —
+      // otherwise a long-press that lands before native selection is ready leaves a single
+      // word the reader cannot stretch.
+      revealIosSelectionHandles(readableSurfaceFor(match.range.commonAncestorContainer), match.range);
+      openSelectionMenu(match.word, match.rect, sentenceAroundRange(match.range));
     }
   }
 
@@ -4484,6 +4803,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     // The two popovers share the same space, so picking a highlight closes any open
     // definition first instead of leaving the colour picker hidden behind it.
     closeReaderDictionary();
+    setSelectionMenu(null);
     setHighlightMenu({ id, x, y });
   }
 
@@ -4684,9 +5004,16 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     const touch = event.touches[0];
     const point = { x: touch.clientX, y: touch.clientY };
     dictionaryLongPressTimerRef.current = window.setTimeout(() => {
+      dictionaryLongPressTimerRef.current = null;
+      // When the platform has already started native selection (or the reader is dragging
+      // its handles), leave it alone — a programmatic word pick here would collapse a
+      // multi-word selection back to one word. selectionchange keeps the bar in sync.
+      const activeSelection = window.getSelection?.();
+      const activeRange = activeSelection?.rangeCount ? activeSelection.getRangeAt(0) : null;
+      if (activeSelection?.toString().trim() && activeRange && !activeRange.collapsed
+        && readableSurfaceFor(activeRange.commonAncestorContainer)) return;
       ignoreReaderClickUntilRef.current = Date.now() + 600;
       lookupWordAtPoint(point.x, point.y);
-      dictionaryLongPressTimerRef.current = null;
     }, 600);
   }
 
@@ -4725,6 +5052,10 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
 
   function handleReadableContextMenu(event) {
     event.preventDefault();
+    // contextmenu is the long-press signal on touch devices, so the fallback timer from
+    // handleReadableTouchStart must not fire later and stomp a selection being stretched.
+    window.clearTimeout(dictionaryLongPressTimerRef.current);
+    dictionaryLongPressTimerRef.current = null;
     ignoreReaderClickUntilRef.current = Date.now() + 600;
     lookupWordAtPoint(event.clientX, event.clientY);
   }
@@ -4932,7 +5263,6 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
               <div className="reader-document-title"><h1 title={readableBookTitle(documentHandle.book.title)}>{readableBookTitle(documentHandle.book.title)}</h1></div>
               <div className="reader-document-actions">
                 {!documentHandle.book.incoming && <>
-                <button className={`reader-bookmark-toggle reader-highlight-toggle${highlightMode ? ' is-active' : ''}`} type="button" aria-pressed={highlightMode} aria-label="Highlight text" title="Highlight text" onClick={toggleHighlightMode}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button>
                 <button className={`reader-bookmark-toggle${isOnBookmarkedPage ? ' is-active' : ''}`} type="button" aria-pressed={isOnBookmarkedPage} aria-label={isOnBookmarkedPage ? `Remove bookmark on page ${pageNumber}` : `Bookmark page ${pageNumber}`} title={isOnBookmarkedPage ? 'Remove bookmark' : bookmarkedPage ? `Move bookmark to page ${pageNumber}` : 'Bookmark this page'} disabled={bookmarkSaving} onClick={toggleBookmark}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4-6.5 4V5a1 1 0 0 1 1-1Z"/></svg></button>
                 </>}
                 <button className="reader-controls-toggle reader-more-toggle" type="button" aria-label="Reader settings" title="Reader settings" aria-haspopup="dialog" aria-expanded={readerControlsOpen} data-menu-used={readerControlsInteracted} aria-controls="readerControlsPanel" onClick={() => { setReaderControlsInteracted(true); setReaderControlsOpen(open => !open); }}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
@@ -4997,38 +5327,61 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
           <div className="reader-action-dock-inner">
             <form className="reader-question-form" onSubmit={event => askBook(event, 'question')}>
               <button className="reader-summary-inline" type="button" onMouseDown={event => event.preventDefault()} onClick={event => askBook(event, 'summary')} disabled={assistantBusy || !pageText}>{assistantBusy && answerKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
-              <input ref={readerQuestionInputRef} value={question} onChange={event => setQuestion(event.target.value)} onFocus={() => setReaderQuestionFocused(true)} onBlur={() => setReaderQuestionFocused(false)} placeholder="Ask Gemini about anything…" aria-label="Ask Gemini a question" />
+              <input ref={readerQuestionInputRef} value={question} onChange={event => setQuestion(event.target.value)} onFocus={() => setReaderQuestionFocused(true)} onBlur={() => setReaderQuestionFocused(false)} placeholder={selectionQuote ? 'Ask about the selected passage…' : 'Ask Gemini about anything…'} aria-label="Ask Gemini a question" />
               <button className={`btn primary reader-question-submit${assistantBusy && answerKind === 'question' ? ' is-loading' : ''}`} type="submit" onMouseDown={event => event.preventDefault()} aria-label={assistantBusy && answerKind === 'question' ? 'Gemini is thinking' : 'Ask Gemini'} aria-busy={assistantBusy && answerKind === 'question'} title="Ask Gemini" disabled={assistantBusy || !question.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg></button>
             </form>
           </div>
         </section>
         {highlightMode && <div className="reader-highlight-palette" role="toolbar" aria-label="Highlight tools">
-          <span className="reader-highlight-palette-label"><span className="reader-highlight-menu-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></span>Highlight</span>
           {HIGHLIGHT_COLORS.map(([value, label]) => {
             const active = highlightColor === value;
             return <button key={value} type="button" className={`reader-highlight-swatch reader-hl-swatch-${value}${active ? ' is-active' : ''}`} aria-label={`${label} highlight`} title={label} aria-pressed={active} onClick={() => setHighlightColor(value)}>
               {active && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>}
             </button>;
           })}
+          <button type="button" className="reader-highlight-cancel" onClick={() => { window.getSelection()?.removeAllRanges(); setHighlightMode(false); }}>Cancel</button>
           <button type="button" className="reader-highlight-done" onClick={finishHighlighting}>Done</button>
         </div>}
         {assistantSheetOpen && documentHandle && <div className="reader-sheet-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setAssistantSheetOpen(false); }}>
       <section className="reader-assistant-sheet" role="dialog" aria-modal="false" aria-labelledby="readerSheetTitle">
         <header><div className="reader-sheet-grabber" aria-hidden="true"/><h2 id="readerSheetTitle">{answerKind === 'summary' ? 'Page summary' : 'Ask Gemini'}</h2><button className="reader-sheet-close" type="button" aria-label="Close response" onClick={() => setAssistantSheetOpen(false)}>×</button></header>
+        {selectionQuote && answerKind === 'question' && <div className="reader-sheet-quote">
+          <div className="reader-sheet-quote-head"><span>Quoted selection · Page {selectionQuote.page}</span><button type="button" aria-label="Remove selected passage" title="Remove" onClick={() => { assistantRequestIdRef.current += 1; setAssistantBusyPage(0); setSelectionQuote(null); setReaderAssistantError(''); }}>×</button></div>
+          <blockquote>“{selectionQuote.text}”</blockquote>
+          <small>Answers use this passage only, unless you ask about the whole page.</small>
+        </div>}
         <div className="reader-sheet-content" ref={readerSheetContentRef} aria-live="polite">
           {readerConversation.map((message, index) => <article className={`reader-chat-message is-${message.role}`} key={`${message.role}-${message.page}-${index}`}>
             <header><strong>{message.kind === 'summary' ? 'Page summary' : message.role === 'user' ? 'You' : 'Gemini'}</strong><span>Page {message.page}</span></header>
+            {message.quote && <blockquote className="reader-chat-quote">“{message.quote}”</blockquote>}
             {message.role === 'assistant' ? <MarkdownText text={message.text} /> : <p>{message.text}</p>}
             {message.sources?.length > 0 && <div className="reader-chat-sources"><strong>Web sources</strong>{message.sources.map(source => <a key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.title}</a>)}</div>}
           </article>)}
           {assistantBusy && <p className="reader-sheet-loading">{answerKind === 'summary' ? 'Preparing your page summary…' : 'Gemini is preparing an answer…'}</p>}
           {readerAssistantError && <p className="reader-error" role="alert">{readerAssistantError}</p>}
-          {answerKind === 'question' && <p className="reader-privacy-note">The current page text and conversation are sent to Gemini. Related web searches may be used to add context.</p>}
         </div>
       </section>
         </div>}
       </div>
     </>}
+    {selectionMenu && documentHandle && <div className="reader-selection-bar" ref={selectionBarRef} role="toolbar" aria-label="Selected text" style={{ left: `${selectionMenu.left}px`, top: `${selectionMenu.top}px` }}>
+      <button type="button" className="reader-selection-action" onMouseDown={event => event.preventDefault()} onClick={lookUpSelection} aria-label={`Definition of ${selectionMenu.text}`} title="Definition">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>Definition</span>
+      </button>
+      <button type="button" className="reader-selection-action" onMouseDown={event => event.preventDefault()} onClick={askAboutSelection} aria-label={`Ask AI about ${selectionMenu.text}`} title="Ask AI">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2l1.5 4.5L20 8l-4.5 1.5L14 14l-1.5-4.5L8 8l4.5-1.5L14 2z"/><path d="M5 13l1 2.5L9 17l-2.5 1L5 21l-1-2.5L1 17l2.5-1L5 13z"/></svg>
+        <span>Ask AI</span>
+      </button>
+      {!readerTranslateActive && <button type="button" className="reader-selection-action" onMouseDown={event => event.preventDefault()} onClick={highlightSelection} aria-label="Highlight selected text" title="Highlight">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+        <span>Highlight</span>
+      </button>}
+      <button type="button" className="reader-selection-action" onMouseDown={event => event.preventDefault()} onClick={copySelection} aria-label="Copy selected text" title="Copy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span>Copy</span>
+      </button>
+    </div>}
     {dictionaryLookup && documentHandle && <aside className={`reader-dictionary-popover${dictionaryLookup.position.mobile ? ' is-mobile-pdf-lookup' : ''}`} ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
       <header>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -5121,6 +5474,33 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
             <div className="reader-book-opening-progress" aria-hidden="true"><span /></div>
           </div>
         </main>
+      </div>,
+      document.body
+    )}
+    {pdfPasswordRequest && createPortal(
+      <div className="auth-overlay account-confirm-overlay reader-password-overlay" onMouseDown={event => { if (event.target === event.currentTarget) cancelPdfPassword(); }}>
+        <form className="auth-dialog account-confirm-dialog reader-password-dialog" role="dialog" aria-modal="true" aria-labelledby="readerPasswordTitle" onSubmit={submitPdfPassword}>
+          <div className="account-confirm-heading">
+            <div className="account-confirm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
+            <h2 id="readerPasswordTitle">This file is locked</h2>
+          </div>
+          <p className="auth-intro">“{pdfPasswordRequest.title}” is password-protected. Enter its password to open it.</p>
+          <label className="auth-field" htmlFor="readerPasswordInput">Password
+            <span className="reader-password-input-wrap">
+              <input id="readerPasswordInput" type={pdfPasswordVisible ? 'text' : 'password'} autoComplete="current-password" autoFocus value={pdfPassword} onChange={event => setPdfPassword(event.target.value)} placeholder="Enter the file password" />
+              <button type="button" className="reader-password-visibility" aria-label={pdfPasswordVisible ? 'Hide password' : 'View password'} title={pdfPasswordVisible ? 'Hide password' : 'View password'} aria-pressed={pdfPasswordVisible} onClick={() => setPdfPasswordVisible(visible => !visible)}>
+                {pdfPasswordVisible
+                  ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 5.7A10.6 10.6 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a16 16 0 0 1-3 3.8M6.4 6.6A16 16 0 0 0 2 12s3.6 6.5 10 6.5c1.2 0 2.3-.2 3.3-.6"/><path d="m3 3 18 18"/></svg>
+                  : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>}
+              </button>
+            </span>
+          </label>
+          {pdfPasswordError && <p className="reader-error" role="alert">{pdfPasswordError}</p>}
+          <div className="account-confirm-actions">
+            <button type="button" className="btn" onClick={cancelPdfPassword}>Cancel</button>
+            <button type="submit" className="btn primary" disabled={!pdfPassword.trim()}>Unlock &amp; open</button>
+          </div>
+        </form>
       </div>,
       document.body
     )}

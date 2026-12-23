@@ -19,7 +19,7 @@ import { useNewsFeed } from './features/news/useNewsFeed.js';
 import AuthDialog from './features/auth/components/AuthDialog.jsx';
 import { useAuth } from './features/auth/AuthProvider.jsx';
 import { readSharedArticle } from './shared/sharedArticle.js';
-import { isNativeApp, subscribeToIncomingPdf } from './shared/incomingPdf.js';
+import { isNativeApp, readPendingIncomingDocument, subscribeToIncomingPdf } from './shared/incomingPdf.js';
 import { applySystemBarBackground } from './shared/systemBars.js';
 import { App as CapacitorApp } from '@capacitor/app';
 
@@ -67,14 +67,17 @@ function readLibrarySeenCounts() {
 }
 
 /** React owns the application UI and news feed lifecycle. */
-export default function App() {
+function NewsHubApp({ startupDocument = null }) {
   const [preferences, setPreferences] = useState(loadPreferences);
   const [draftPreferences, setDraftPreferences] = useState(preferences);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState(readActiveTab);
+  // A native PDF/EPUB handoff opens straight in the Books tab, never News first.
+  const [activeTab, setActiveTab] = useState(() => startupDocument ? 'books' : readActiveTab());
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [bookReaderOpen, setBookReaderOpen] = useState(false);
-  const [incomingPdf, setIncomingPdf] = useState(null);
+  const [bookReaderOpen, setBookReaderOpen] = useState(Boolean(startupDocument));
+  const [incomingPdf, setIncomingPdf] = useState(() => startupDocument
+    ? { id: `handoff-${Date.now()}`, ...startupDocument }
+    : null);
   const startupRefreshPolicy = useRef(null);
   if (startupRefreshPolicy.current === null) {
     const navigationType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type;
@@ -265,8 +268,8 @@ export default function App() {
     if (newsTabTapTimer.current) window.clearTimeout(newsTabTapTimer.current);
   }, []);
 
-  // A PDF opened from the phone's file manager arrives as a native event; switch to the
-  // Books tab so the reader in BooksPage is visible when the document opens.
+  // A PDF/EPUB opened from the phone's file manager while the app is running arrives as
+  // a native event; switch to the Books tab so the reader in BooksPage opens it.
   useEffect(() => subscribeToIncomingPdf(pdf => {
     setIncomingPdf({ id: `${Date.now()}-${pdf.name}`, ...pdf });
     setActiveTab('books');
@@ -785,4 +788,25 @@ export default function App() {
       />
     </>
   );
+}
+
+// On a native "Open with" cold start, resolve the pending PDF/EPUB before mounting the
+// app UI so neither the News tab nor its feed requests start ahead of the book reader.
+export default function App() {
+  const [startupDocument, setStartupDocument] = useState(null);
+  const [startupReady, setStartupReady] = useState(!isNativeApp());
+
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let active = true;
+    readPendingIncomingDocument().then(pending => {
+      if (!active) return;
+      setStartupDocument(pending);
+      setStartupReady(true);
+    });
+    return () => { active = false; };
+  }, []);
+
+  if (!startupReady) return null;
+  return <NewsHubApp startupDocument={startupDocument} />;
 }
