@@ -7,6 +7,7 @@ const TAB_ICONS = {
   research: <><path d="M9 3h6M10 3v6.2l-4.4 7.1A3.1 3.1 0 0 0 8.2 21h7.6a3.1 3.1 0 0 0 2.6-4.7L14 9.2V3" /><path d="M8.3 15h7.4M10 12h4" /></>,
   books: <><path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v17H7a2.5 2.5 0 0 1-2.5-2.5v-12Z"/><path d="M4.5 6A2.5 2.5 0 0 1 7 3.5h1v16H7a2.5 2.5 0 0 1-2.5-2.5M11 7h5m-5 3.5h5m-5 3.5h4"/></>,
   ai: <><path d="M9.5 7 11.2 11.3 15.5 13 11.2 14.7 9.5 19 7.8 14.7 3.5 13 7.8 11.3Z" /><path d="M18 3l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9Z" /></>,
+  podcasts: <><path d="M9 7a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0V7Z" /><path d="M6 11v2a6 6 0 0 0 12 0v-2M12 19v3m-3 0h6" /></>,
 };
 
 function Icon({ name }) {
@@ -61,7 +62,7 @@ export default function BottomNavigation({ activeTab, newsView = 'news', savedCo
     <nav className="bottom-navigation-shell ui" aria-label="Main navigation">
       <div className="bottom-navigation">
         {[
-          ['ask', 'Ask Me'], ['research', 'Research'], ['home', 'News'], ['books', 'My Books'], ['library', 'Library']
+          ['research', 'Research'], ['podcasts', 'Podcasts'], ['home', 'News'], ['books', 'My Books'], ['library', 'Library']
         ].map(([tab, label]) => {
           const isNewsTab = tab === 'home';
           const aiView = isNewsTab && newsView === 'ai';

@@ -11,6 +11,16 @@
   status = 200
 
 [[redirects]]
+  from = "/api/podcasts"
+  to = "/.netlify/functions/podcasts"
+  status = 200
+
+[[redirects]]
+  from = "/api/podcast-summary"
+  to = "/.netlify/functions/podcast-summary"
+  status = 200
+
+[[redirects]]
   from = "/api/hinkhoj"
   to = "/.netlify/functions/hinkhoj"
   status = 200

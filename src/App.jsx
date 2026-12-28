@@ -10,6 +10,7 @@ import AskNewsPage from './features/news/components/AskNewsPage.jsx';
 import ResearchPapersPage from './features/news/components/ResearchPapersPage.jsx';
 import AiNewsPage from './features/news/components/AiNewsPage.jsx';
 import BooksPage from './features/books/BooksPage.jsx';
+import PodcastsPage from './features/podcasts/PodcastsPage.jsx';
 import { loadPreferences, savePreferences } from './features/preferences/preferences.js';
 import { CATEGORIES, DEFAULT_PAPERS, GENERAL_SOURCES } from './features/news/newsSources.js';
 import { useSavedArticles } from './features/library/useSavedArticles.js';
@@ -26,7 +27,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
 const ACTIVE_TAB_STORAGE_KEY = 'onh_active_tab';
 const NEWS_VIEW_STORAGE_KEY = 'onh_news_view';
-const VALID_APP_TABS = new Set(['home', 'research', 'books', 'ask', 'library']);
+const VALID_APP_TABS = new Set(['home', 'research', 'books', 'podcasts', 'ask', 'library']);
 
 function readActiveTab() {
   if (readSharedArticle()) return 'home';
@@ -428,6 +429,15 @@ function NewsHubApp({ startupDocument = null }) {
     }, 260);
   }
 
+  function handleAskMe() {
+    if (activeTab === 'ask') return;
+    rememberCurrentSectionScroll();
+    setActiveTab('ask');
+    setFiltersOpen(false);
+    feed.setShowingSaved(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function toggleNewsView() {
     setSourceNavigation(null);
     setFiltersOpen(false);
@@ -707,7 +717,13 @@ function NewsHubApp({ startupDocument = null }) {
           onToggleRead={readLibrary.toggleReadArticle}
           onRequireLogin={requireLogin}
         />
+        <PodcastsPage hidden={activeTab !== 'podcasts'} />
       </main>
+      {!readerIsVisible && !filtersOpen && (activeTab === 'home' || activeTab === 'research') && !(activeTab === 'home' && newsSearchOpen) && <div className="ask-floating-button ui">
+        <button className="ask-floating-button-inner" type="button" onClick={handleAskMe} aria-label="Open Ask Me" title="Ask Me">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 5.75A2.75 2.75 0 0 1 7.75 3h8.5A2.75 2.75 0 0 1 19 5.75v7.5A2.75 2.75 0 0 1 16.25 16H10l-5 4v-6.5A2.75 2.75 0 0 1 5 13V5.75Z"/><path d="M8 8h8M8 11.5h5"/></svg>
+        </button>
+      </div>}
       {activeTab === 'home' && newsView === 'news' && !filtersOpen && !feed.showingSaved && !sharedArticle && <form className={`research-search home-news-search${newsSearchOpen ? ' is-open' : ''}`} role="search" onSubmit={event => {
         event.preventDefault();
         if (!newsSearchOpen) return;
@@ -739,15 +755,7 @@ function NewsHubApp({ startupDocument = null }) {
         onTabChange={tab => {
           if (tab === 'home') handleNewsTab();
           else if (tab === 'library') navigate('saved');
-          else if (tab === 'ask') {
-            if (activeTab !== 'ask') {
-              rememberCurrentSectionScroll();
-              setActiveTab('ask');
-              setFiltersOpen(false);
-              feed.setShowingSaved(false);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }
-          } else if (tab === 'research') {
+          else if (tab === 'research') {
             if (activeTab === 'research') {
               researchScrollPosition.current = 0;
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -771,6 +779,14 @@ function NewsHubApp({ startupDocument = null }) {
             setFiltersOpen(false);
             feed.setShowingSaved(false);
             if (!restoreBooksScroll.current) window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (tab === 'podcasts') {
+            if (activeTab !== 'podcasts') {
+              rememberCurrentSectionScroll();
+              setActiveTab('podcasts');
+              setFiltersOpen(false);
+              feed.setShowingSaved(false);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
           }
         }}
       />}

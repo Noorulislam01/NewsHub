@@ -5,6 +5,12 @@
     "api/summarize.mjs": {
       "maxDuration": 60
     },
+    "api/podcasts.mjs": {
+      "maxDuration": 15
+    },
+    "api/podcast-summary.mjs": {
+      "maxDuration": 300
+    },
     "api/news-feed.mjs": {
       "maxDuration": 10
     },

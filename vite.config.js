@@ -9,6 +9,8 @@ import readerAssistant from './api/reader-assistant.mjs';
 import readerClean from './api/reader-clean.mjs';
 import readerTranslate from './api/reader-translate.mjs';
 import hinkhoj from './api/hinkhoj.mjs';
+import podcasts from './api/podcasts.mjs';
+import podcastSummary from './api/podcast-summary.mjs';
 
 function localApiPlugin() {
   return {
@@ -40,6 +42,10 @@ function localApiPlugin() {
               ? readerTranslate
             : url.pathname === '/api/hinkhoj'
               ? hinkhoj
+            : url.pathname === '/api/podcasts'
+              ? podcasts
+            : url.pathname === '/api/podcast-summary'
+              ? podcastSummary
             : null;
         if (!route) return next();
 

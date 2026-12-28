@@ -136,5 +136,15 @@ async function loadSource(src,force){
   throw new Error(errors.join(' | ')||'No recent stories were returned. The publisher feed may be stale, or the search feed may have no matching articles in the selected date range.');
 }
 
-  return { loadSource };
+async function searchSource(src,searchTerms,range='7d'){
+  const host=src.searchHost||(src.feeds[0]?new URL(src.feeds[0]).hostname.replace(/^(www|publish)\./,''):'');
+  if(!host)throw new Error('No publisher host is configured.');
+  const days={'24h':1,'7d':7,'30d':30}[range];
+  const dateClause=days?` when:${days}d`:'';
+  const query=`site:${host} (${searchTerms})${dateClause}`;
+  const url='https://news.google.com/rss/search?q='+encodeURIComponent(query)+'&hl=en-IN&gl=IN&ceid=IN:en';
+  return fetchFirst(url);
+}
+
+  return { loadSource, searchSource };
 }

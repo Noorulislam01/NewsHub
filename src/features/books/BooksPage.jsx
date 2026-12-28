@@ -277,13 +277,13 @@ async function fetchMerriamWebster(word, signal) {
 
 // The chooser groups its sources so the picked target language is obvious at a glance:
 // English → English sources define the word, the Hindi/Urdu groups translate it.
-const DICTIONARY_GROUPS = [
+export const DICTIONARY_GROUPS = [
   { id: 'english-english', label: 'English → English' },
   { id: 'english-hindi', label: 'English → Hindi' },
   { id: 'english-urdu', label: 'English → Urdu' }
 ];
 
-const DICTIONARY_SOURCES = [
+export const DICTIONARY_SOURCES = [
   {
     id: 'merriam-webster',
     label: 'Merriam-Webster',
@@ -397,7 +397,7 @@ const DICTIONARY_SOURCES = [
   }
 ];
 
-const DEFAULT_DICTIONARY_SOURCE = DICTIONARY_SOURCES[0].id;
+export const DEFAULT_DICTIONARY_SOURCE = DICTIONARY_SOURCES[0].id;
 
 // Lookups are cached per dictionary so re-selecting a source reuses its earlier result.
 const dictionaryCache = new Map();

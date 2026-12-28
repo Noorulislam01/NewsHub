@@ -1,7 +1,7 @@
 import { withCors, allowedOrigin } from '../cors.mjs';
 
 // Same-origin RSS fetcher for Vercel. This avoids relying on public CORS relays.
-const ALLOWED_HOSTS = [
+export const ALLOWED_HOSTS = [
   'hindustantimes.com', 'thehindu.com', 'indianexpress.com', 'indiatimes.com',
   'feedburner.com', 'feedproxy.google.com', 'indiatoday.in', 'thewire.in',
   'theprint.in', 'newindianexpress.com', 'deccanherald.com', 'tribuneindia.com',
