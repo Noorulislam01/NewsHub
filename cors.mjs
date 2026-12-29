@@ -5,13 +5,20 @@
 // Android, capacitor://localhost on iOS — which browsers treat as cross-origin.
 // Those responses therefore need a matching Access-Control-Allow-Origin header,
 // and the JSON POST routes need their OPTIONS preflight answered.
-export const NATIVE_ORIGINS = ['https://localhost', 'capacitor://localhost'];
+export const NATIVE_ORIGINS = ['https://localhost', 'http://localhost', 'capacitor://localhost'];
+
+function normalizeOrigin(value) {
+  try { return new URL(String(value).trim()).origin; } catch { return ''; }
+}
 
 // Returns the origin to echo back, or '' when the request should get no header.
 export function allowedOrigin(origin, configuredOrigin) {
   if (!origin) return '';
-  if (configuredOrigin && origin === configuredOrigin) return origin;
-  return NATIVE_ORIGINS.includes(origin) ? origin : '';
+  const requestOrigin = normalizeOrigin(origin);
+  if (!requestOrigin) return '';
+  const configured = String(configuredOrigin || '').split(',').map(normalizeOrigin).filter(Boolean);
+  if (configured.includes(requestOrigin) || NATIVE_ORIGINS.includes(requestOrigin)) return requestOrigin;
+  return '';
 }
 
 export function withCors(handler) {

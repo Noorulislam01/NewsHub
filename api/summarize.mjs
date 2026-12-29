@@ -250,7 +250,9 @@ export async function handleSummarize(req) {
   const allowed = process.env.ALLOWED_ORIGIN;
   if (allowed) {
     const origin = req.headers.get('origin') || '';
-    if (!allowedOrigin(origin, allowed)) return json(403, { error: 'Origin not allowed.' });
+    let isSameOrigin = false;
+    try { isSameOrigin = Boolean(origin) && new URL(origin).origin === new URL(req.url).origin; } catch {}
+    if (!isSameOrigin && !allowedOrigin(origin, allowed)) return json(403, { error: 'Origin not allowed.' });
   }
 
   let data;

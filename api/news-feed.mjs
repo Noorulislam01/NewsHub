@@ -78,7 +78,7 @@ const handler = {
     if (req.method !== 'GET') return response('method not allowed', 405);
     const origin = req.headers.get('origin') || '';
     const isSameOrigin = !origin || origin === new URL(req.url).origin;
-    if (!isSameOrigin && !allowedOrigin(origin)) return response('origin not allowed', 403);
+    if (!isSameOrigin && !allowedOrigin(origin, process.env.ALLOWED_ORIGIN)) return response('origin not allowed', 403);
 
     let target;
     try {
