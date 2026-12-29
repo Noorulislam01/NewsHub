@@ -515,7 +515,6 @@ export default function PodcastsPage({ hidden = false, authUser = null }) {
       ? { word: text, rect: selectedRange?.getBoundingClientRect?.() || { top: y, bottom: y, left: x, right: x, width: 1, height: 1 } }
       : wordAtPoint(x, y);
     if (target) {
-      selection?.removeAllRanges();
       return lookupWord(target.word, target.rect);
     }
   }

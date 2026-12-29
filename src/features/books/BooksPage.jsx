@@ -4060,7 +4060,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
     resetHighlightState();
     const isEpub = doc.format === 'epub' || /\.epub$/i.test(doc.name || '');
     const title = readableBookTitle(doc.name) || 'Shared document';
-    setOpeningBook({ id: doc.id, title, openingPage: 1 });
+    setOpeningBook({ id: doc.id, title, format: isEpub ? 'epub' : 'pdf', openingPage: 1 });
     onReaderOpenChange?.(true);
     let workerSlot = null;
     try {
@@ -5482,8 +5482,7 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
         <main className="reader-book-opening-stage">
           <div className="reader-book-opening-status">
             <span className="reader-upload-spinner" aria-hidden="true" />
-            <strong>Opening your book…</strong>
-            <div className="reader-book-opening-progress" aria-hidden="true"><span /></div>
+            <strong>Opening {openingBook.format === 'epub' || /\.epub$/i.test(openingBook.title || '') ? 'EPUB' : 'PDF'}…</strong>
           </div>
         </main>
       </div>,

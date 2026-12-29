@@ -550,6 +550,9 @@ body.filters-open{overflow:hidden}
 .podcast-detail-topline{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .podcast-back-button{align-self:flex-start;padding:8px 0;border:0;background:transparent;color:var(--accent);font:650 .86rem var(--app-font-ui);cursor:pointer}
 .podcast-detail-page{width:100%;max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.podcast-detail-page{-webkit-user-select:text;user-select:text}
+.podcast-detail-page ::selection{background:color-mix(in srgb,var(--accent) 38%,var(--surface));color:var(--ink)}
+.podcast-detail-page ::-moz-selection{background:color-mix(in srgb,var(--accent) 38%,var(--surface));color:var(--ink)}
 .podcast-detail-title-row{display:block}
 .podcast-detail-title-row h1{display:inline;margin:6px 0;font-size:clamp(1.3rem,3vw,1.8rem);line-height:1.35}
 .podcast-detail-title-row .podcast-category{display:inline-block;margin-left:12px;vertical-align:baseline}
@@ -1479,8 +1482,6 @@ main.book-reader-open,.reader-open-layout,.reader-pdf-stage,.reader-pdf-page-fra
 .reader-book-opening-status .reader-upload-spinner{width:40px;height:40px;margin-bottom:16px}
 .reader-book-opening-status>strong{color:var(--ink);font:700 1.05rem/1.35 var(--app-font-ui)}
 .reader-book-opening-status p{margin:7px 0 0;color:var(--mute);font:400 .88rem/1.4 var(--app-font-ui)}
-.reader-book-opening-progress{position:relative;width:min(220px,80%);height:4px;margin-top:20px;overflow:hidden;border-radius:999px;background:var(--chip)}
-.reader-book-opening-progress span{position:absolute;inset:0 auto 0 -38%;width:38%;border-radius:inherit;background:var(--accent);animation:reader-upload-progress 1.15s ease-in-out infinite}
 .reader-book-opening-dock{flex:none;display:grid;grid-template-columns:minmax(0,.84fr) minmax(0,1.16fr);align-items:center;gap:10px;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line);background:var(--surface)}
 .reader-book-opening-dock>button,.reader-book-opening-dock>div{height:48px;min-width:0;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--mute)}
 .reader-book-opening-dock>button{font:650 .88rem var(--app-font-ui)}
