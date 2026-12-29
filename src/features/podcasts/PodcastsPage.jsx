@@ -6,16 +6,19 @@ import { MultiSelect } from '../preferences/FilterPanel.jsx';
 import RefreshButton from '../../components/RefreshButton.jsx';
 import { SOURCES } from '../news/newsSources.js';
 import { createNewsService } from '../news/newsService.js';
-import { DICTIONARY_GROUPS, DICTIONARY_SOURCES, DEFAULT_DICTIONARY_SOURCE } from '../books/BooksPage.jsx';
+import { DICTIONARY_GROUPS, DICTIONARY_SOURCES, DEFAULT_DICTIONARY_SOURCE, READER_PREFS_STORAGE_KEY, READER_DICTIONARY_SOURCES_EVENT } from '../books/BooksPage.jsx';
 import { storage } from '../../shared/storage.js';
 
 const FILTERS_KEY = 'onh_podcast_filters_v1';
+const FILTERS_VERSION = 3;
 const TOPICS = [
   { id: 'ai', name: 'AI' },
   { id: 'technology', name: 'Technology' },
   { id: 'computer-science', name: 'Computer Science' },
   { id: 'science', name: 'Science' },
-  { id: 'health', name: 'Health' }
+  { id: 'health', name: 'Health' },
+  { id: 'leaders', name: 'CEOs & Founders' },
+  { id: 'scientists-engineers', name: 'Scientists & Engineers' }
 ];
 const ALL_TOPIC_IDS = TOPICS.map(topic => topic.id);
 const PODCAST_SOURCES = [...new Map(SOURCES.map(source => {
@@ -42,7 +45,7 @@ function removeLegacyPodcastCaches() {
     const keys = [];
     for (let index = 0; index < window.localStorage.length; index++) {
       const key = window.localStorage.key(index);
-      if (key?.startsWith('onh_podcast_feed_') && !key.startsWith('onh_podcast_feed_v8_')) keys.push(key);
+      if (key?.startsWith('onh_podcast_feed_') && !key.startsWith('onh_podcast_feed_v11_')) keys.push(key);
     }
     keys.forEach(key => window.localStorage.removeItem(key));
   } catch {
@@ -58,6 +61,9 @@ function readPodcastFilters() {
   removeLegacyPodcastCaches();
   const saved = readCache(FILTERS_KEY, {});
   const topics = Array.isArray(saved.topics) ? saved.topics.filter(id => ALL_TOPIC_IDS.includes(id)) : [];
+  const savedVersion = Number(saved.version) || 1;
+  if (savedVersion < 2 && topics.length) topics.push('leaders');
+  if (savedVersion < 3 && topics.length) topics.push('scientists-engineers');
   const sources = Array.isArray(saved.sources) ? saved.sources.filter(id => ALL_SOURCE_IDS.includes(id)) : [];
   return {
     topics: topics.length ? [...new Set(topics)] : ALL_TOPIC_IDS.slice(),
@@ -67,7 +73,7 @@ function readPodcastFilters() {
 }
 
 function feedCacheKey(filters) {
-  return `onh_podcast_feed_v8_${filters.topics.slice().sort().join('-')}_${filters.sources.slice().sort().join('-')}_${filters.range}`;
+  return `onh_podcast_feed_v11_${filters.topics.slice().sort().join('-')}_${filters.sources.slice().sort().join('-')}_${filters.range}`;
 }
 
 function saveFeedCache(key, items) {
@@ -92,36 +98,67 @@ function saveFeedCache(key, items) {
   }
 }
 
+function isEnglishContent(text) {
+  const value = String(text || '');
+  const letters = value.match(/\p{L}/gu) || [];
+  if (!letters.length) return false;
+  const nonLatinCount = letters.filter(letter => !/\p{Script=Latin}/u.test(letter)).length;
+  if (nonLatinCount / letters.length > 0.12) return false;
+  const englishClues = (value.match(/\b(the|and|is|are|was|were|with|for|from|this|that|what|when|where|how|why|you|your|have|has|will|can|about|into|their|they|we|our|of|to|in|on|at|by|as)\b/gi) || []).length;
+  if (englishClues >= 3) return true;
+  const foreignLanguageClues = [
+    /\b(el|la|los|las|del|una|que|para|con|por|como|entrevista|episodio|sobre|pero)\b/gi,
+    /\b(le|les|des|une|avec|pour|dans|est|sont|sur|mais|cette|entretien|episode)\b/gi,
+    /\b(der|die|das|und|mit|für|von|ist|sind|wie|nicht|über|folge|gespräch)\b/gi,
+    /\b(uma|uns|dos|das|com|para|por|como|não|mais|entrevista|episódio)\b/gi,
+    /\b(il|lo|gli|della|delle|con|per|sono|come|non|intervista|episodio)\b/gi,
+    /\b(hai|hain|kya|aur|ke|ki|ka|mein|nahi|se|par|liye|raha|rahi|ko|aap|yeh|woh)\b/gi
+  ];
+  return !foreignLanguageClues.some(pattern => (value.match(pattern) || []).length >= 3);
+}
 const podcastTerms = /\b(podcasts?|interviews?|in conversation|conversation with|talks with|q\s*&\s*a|fireside chat)\b/i;
-const TOPIC_SEARCH_TERMS = {
-  ai: '"artificial intelligence" OR AI OR "machine learning" OR robotics',
-  technology: 'technology OR tech OR startup OR software OR computing',
-  'computer-science': '"computer science" OR programming OR coding OR developer OR software engineering',
-  science: 'science OR research OR scientist OR physics OR biology OR space',
-  health: 'health OR medical OR medicine OR doctor OR healthcare OR wellness'
-};
 function matchesTopic(text, topic) {
   const patterns = {
-    ai: /\b(artificial intelligence|\bAI\b|machine learning|robotics|LLM|ChatGPT|Gemini)\b/i,
+    ai: /\b(artificial intelligence|\bAI\b|machine learning|robotics|LLM|ChatGPT|Gemini|OpenAI|Anthropic|Claude|Mistral|DeepMind)\b/i,
     technology: /\b(technology|tech|startup|software|computing|digital|gadget)\b/i,
     'computer-science': /\b(computer science|programming|software engineering|coding|developer|computer systems)\b/i,
     science: /\b(science|scientist|research|physics|biology|chemistry|space|astronomy)\b/i,
-    health: /\b(health|medical|medicine|doctor|patient|wellness|hospital|healthcare|clinical)\b/i
+    health: /\b(health|medical|medicine|doctor|patient|wellness|hospital|healthcare|clinical)\b/i,
+    leaders: /\b(CEO|chief executive|founder|co-founder|chairman|president|Sam Altman|Dario Amodei|Arthur Mensch|Patrick Collison|John Collison|Brian Armstrong|Jack Dorsey|Vlad Tenev|David Velez|fintech)\b/i,
+    'scientists-engineers': /\b(scientist|researcher|engineer|professor|physicist|biologist|chemist|astronomer|roboticist|research lab|research interview|Geoffrey Hinton|Fei-Fei Li|Yann LeCun|Andrew Ng)\b/i
   };
   return patterns[topic]?.test(String(text || '')) || false;
 }
 function sourceCategory(text) {
   const value = String(text || '');
+  if (/\b(CEO|chief executive|founder|co-founder|chairman|president|Sam Altman|Dario Amodei|Arthur Mensch|Patrick Collison|John Collison|Brian Armstrong|Jack Dorsey|Vlad Tenev|David Velez|fintech)\b/i.test(value)) return 'CEOs & Founders';
+  if (/\b(scientist|researcher|engineer|professor|physicist|biologist|chemist|astronomer|roboticist|research lab|research interview|Geoffrey Hinton|Fei-Fei Li|Yann LeCun|Andrew Ng)\b/i.test(value)) return 'Scientists & Engineers';
   if (/\b(health|medical|medicine|doctor|patient|wellness|hospital)\b/i.test(value)) return 'Health';
   if (/\b(computer science|programming|software engineering|coding|developer)\b/i.test(value)) return 'Computer Science';
-  if (/\b(artificial intelligence|\bAI\b|machine learning|robotics|LLM)\b/i.test(value)) return 'AI';
+  if (/\b(artificial intelligence|\bAI\b|machine learning|robotics|LLM|ChatGPT|Gemini|OpenAI|Anthropic|Claude|Mistral|DeepMind)\b/i.test(value)) return 'AI';
   if (/\b(science|scientist|research|physics|biology|space)\b/i.test(value)) return 'Science';
   return 'Technology';
 }
 
 function readFeed(filters) {
   const cached = readCache(feedCacheKey(filters), null);
-  return cached && Date.now() - cached.savedAt < 30 * 60 * 1000 ? cached.items : [];
+  return Array.isArray(cached?.items) ? cached.items : [];
+}
+
+function mergePodcastItems(items, range) {
+  let merged = items.filter(item => isEnglishContent(`${item.title} ${item.description || ''}`));
+  const sinceMs = { '24h': 86400000, '7d': 604800000, '30d': 2592000000 }[range];
+  if (sinceMs) merged = merged.filter(item => !item.publishedAt || Date.now() - Date.parse(item.publishedAt) <= sinceMs);
+  const byUrl = new Map();
+  for (const item of merged) {
+    const key = item.url || item.id;
+    if (!key) continue;
+    const categories = [...new Set(item.categories?.length ? item.categories : [item.category].filter(Boolean))];
+    const current = byUrl.get(key);
+    if (current) current.categories = [...new Set([...current.categories, ...categories])];
+    else byUrl.set(key, { ...item, categories });
+  }
+  return [...byUrl.values()].sort((a, b) => Date.parse(b.publishedAt || 0) - Date.parse(a.publishedAt || 0));
 }
 
 function formatPublishedAt(value) {
@@ -210,7 +247,10 @@ function PodcastSummaryText({ text, mode }) {
     if (block.type === 'heading') return <h3 key={index}>{renderInlineSummary(block.text)}</h3>;
     if (block.type === 'numbered-heading') return <h3 className="podcast-summary-numbered-heading" key={index}><span>{block.number}.</span>{renderInlineSummary(block.text)}</h3>;
     if (block.type === 'hr') return <hr key={index} />;
-    if (block.type === 'qa') return <section className="podcast-summary-qa-item" key={index}><p><strong>Question:</strong> {renderInlineSummary(block.question)}</p><p><strong>Answer:</strong> {renderInlineSummary(block.answer)}</p></section>;
+    if (block.type === 'qa') return <section className="podcast-summary-qa-item" key={index}>
+      <p className="podcast-qa-line"><span className="podcast-qa-label" aria-label="Question">Q</span><span>{renderInlineSummary(block.question)}</span></p>
+      <p className="podcast-qa-line"><span className="podcast-qa-label" aria-label="Answer">A</span><span>{renderInlineSummary(block.answer)}</span></p>
+    </section>;
     if (block.type === 'ul' || block.type === 'ol') {
       const List = block.type;
       return <List key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineSummary(item)}</li>)}</List>;
@@ -225,7 +265,7 @@ function PodcastSummaryText({ text, mode }) {
   </div>;
 }
 
-export default function PodcastsPage({ hidden = false }) {
+export default function PodcastsPage({ hidden = false, authUser = null }) {
   const [filters, setFilters] = useState(readPodcastFilters);
   const [draftTopics, setDraftTopics] = useState(filters.topics);
   const [draftSources, setDraftSources] = useState(filters.sources);
@@ -239,13 +279,16 @@ export default function PodcastsPage({ hidden = false }) {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [items, setItems] = useState(() => readFeed(filters));
   const [loading, setLoading] = useState(false);
+  const [loadingMessage, setLoadingMessage] = useState('');
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [activeMode, setActiveMode] = useState('');
   const [dictionaryLookup, setDictionaryLookup] = useState(null);
   const [dictionarySources, setDictionarySources] = useState([DEFAULT_DICTIONARY_SOURCE]);
   const [dictionaryMenuOpen, setDictionaryMenuOpen] = useState(false);
+  const [dictionaryMenuClosing, setDictionaryMenuClosing] = useState(false);
   const [dictionaryMenuPosition, setDictionaryMenuPosition] = useState(null);
+  const [dictionaryPrefsLoadedForUser, setDictionaryPrefsLoadedForUser] = useState('');
   // Summary results live only in React state, so they survive section/tab switches
   // during this app session and clear when the app is closed.
   const [summaries, setSummaries] = useState({});
@@ -254,86 +297,291 @@ export default function PodcastsPage({ hidden = false }) {
   const activeSummaryRequest = useRef(null);
   const dictionaryTimer = useRef(null);
   const dictionaryRequest = useRef(0);
+  const dictionaryCache = useRef(new Map());
   const dictionaryTouchPoint = useRef(null);
   const dictionaryLastOpenedAt = useRef(0);
+  const dictionaryPointerSelection = useRef(null);
+  const dictionaryPointerSelectionChanged = useRef(false);
   const dictionaryMenuButtonRef = useRef(null);
+  const dictionaryPopoverRef = useRef(null);
+  const dictionaryMenuRef = useRef(null);
+  const dictionaryMenuCloseTimer = useRef(0);
   const searchInputRef = useRef(null);
   const sourceService = useRef(null);
   sourceService.current ||= createNewsService({ cache: storage, getRange: () => '168' });
 
   useEffect(() => () => {
     window.clearTimeout(dictionaryTimer.current);
+    window.clearTimeout(dictionaryMenuCloseTimer.current);
     dictionaryRequest.current += 1;
   }, []);
+
+  useEffect(() => {
+    const userId = authUser?.id;
+    if (!userId) {
+      setDictionaryPrefsLoadedForUser('');
+      setDictionarySources([DEFAULT_DICTIONARY_SOURCE]);
+      return;
+    }
+    let stored = null;
+    try { stored = JSON.parse(window.localStorage.getItem(READER_PREFS_STORAGE_KEY) || 'null'); } catch { stored = null; }
+    if (stored?.userId === userId && Array.isArray(stored.dictionarySources)) {
+      const valid = stored.dictionarySources.filter(id => DICTIONARY_SOURCES.some(source => source.id === id));
+      setDictionarySources(valid.length ? valid : [DEFAULT_DICTIONARY_SOURCE]);
+    } else setDictionarySources([DEFAULT_DICTIONARY_SOURCE]);
+    setDictionaryPrefsLoadedForUser(userId);
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    const userId = authUser?.id;
+    if (!userId || dictionaryPrefsLoadedForUser !== userId) return;
+    try {
+      let stored = null;
+      try { stored = JSON.parse(window.localStorage.getItem(READER_PREFS_STORAGE_KEY) || 'null'); } catch { stored = null; }
+      const base = stored?.userId === userId ? stored : {
+        userId, pdfTone: 'original', readerTextTone: 'original', pdfZoom: 1, readerTextZoom: 1, pdfScroll: false
+      };
+      window.localStorage.setItem(READER_PREFS_STORAGE_KEY, JSON.stringify({ ...base, userId, dictionarySources }));
+      window.dispatchEvent(new CustomEvent(READER_DICTIONARY_SOURCES_EVENT, { detail: { userId, dictionarySources } }));
+    } catch { /* Dictionary preferences remain available for this session. */ }
+  }, [authUser?.id, dictionaryPrefsLoadedForUser, dictionarySources]);
+
+  useEffect(() => {
+    const syncDictionarySources = event => {
+      if (event.detail?.userId !== authUser?.id || !Array.isArray(event.detail.dictionarySources)) return;
+      const valid = event.detail.dictionarySources.filter(id => DICTIONARY_SOURCES.some(source => source.id === id));
+      if (!valid.length) return;
+      setDictionarySources(current => current.length === valid.length && current.every((id, index) => id === valid[index]) ? current : valid);
+    };
+    window.addEventListener(READER_DICTIONARY_SOURCES_EVENT, syncDictionarySources);
+    return () => window.removeEventListener(READER_DICTIONARY_SOURCES_EVENT, syncDictionarySources);
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (!dictionaryLookup) return undefined;
+    const dismiss = event => {
+      if (event.type === 'keydown' && event.key === 'Escape') {
+        closePodcastDictionary();
+        return;
+      }
+      if (event.type === 'pointerdown') {
+        if (dictionaryPopoverRef.current?.contains(event.target) || dictionaryMenuRef.current?.contains(event.target)) {
+          if (dictionaryMenuOpen && !dictionaryMenuClosing && !dictionaryMenuRef.current?.contains(event.target) && !event.target.closest?.('.reader-dictionary-source-menu')) closeDictionaryMenu();
+          dictionaryPointerSelection.current = null;
+          return;
+        }
+        dictionaryPointerSelection.current = window.getSelection?.()?.toString().trim() || '';
+        dictionaryPointerSelectionChanged.current = false;
+        return;
+      }
+      if (event.type === 'pointerup') {
+        if (dictionaryPointerSelection.current === null) return;
+        const currentSelection = window.getSelection?.()?.toString().trim() || '';
+        const selectionChanged = dictionaryPointerSelectionChanged.current || currentSelection !== dictionaryPointerSelection.current;
+        dictionaryPointerSelection.current = null;
+        dictionaryPointerSelectionChanged.current = false;
+        if (selectionChanged && currentSelection) return;
+        closePodcastDictionary();
+        return;
+      }
+      if (event.type === 'pointercancel') {
+        const startedInside = dictionaryPointerSelection.current === null;
+        dictionaryPointerSelection.current = null;
+        if (!startedInside && window.getSelection?.()?.toString().trim()) return;
+        if (!startedInside) closePodcastDictionary();
+        return;
+      }
+      if (event.type === 'scroll' && dictionaryPointerSelection.current !== null && dictionaryPointerSelectionChanged.current) return;
+      if (event.type === 'scroll' && (dictionaryPopoverRef.current?.contains(event.target) || dictionaryMenuRef.current?.contains(event.target))) return;
+      if (event.type === 'scroll' || event.type === 'resize') closePodcastDictionary();
+    };
+    const selectionChanged = () => {
+      if (dictionaryPointerSelection.current !== null) dictionaryPointerSelectionChanged.current = true;
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('pointerup', dismiss);
+    document.addEventListener('pointercancel', dismiss);
+    document.addEventListener('keydown', dismiss);
+    document.addEventListener('scroll', dismiss, true);
+    document.addEventListener('selectionchange', selectionChanged);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('pointerup', dismiss);
+      document.removeEventListener('pointercancel', dismiss);
+      document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('scroll', dismiss, true);
+      document.removeEventListener('selectionchange', selectionChanged);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [dictionaryLookup, dictionaryMenuOpen, dictionaryMenuClosing]);
+
+  useEffect(() => {
+    if (!hidden) return;
+    dictionaryRequest.current += 1;
+    window.clearTimeout(dictionaryMenuCloseTimer.current);
+    setDictionaryMenuOpen(false);
+    setDictionaryMenuClosing(false);
+    setDictionaryLookup(null);
+  }, [hidden]);
 
   function wordAtPoint(x, y) {
     const range = document.caretRangeFromPoint?.(x, y);
     const position = document.caretPositionFromPoint?.(x, y);
-    const node = range?.startContainer || position?.offsetNode;
+    let node = range?.startContainer || position?.offsetNode;
     let offset = range?.startOffset ?? position?.offset ?? 0;
-    if (!node) return '';
-    const textNode = node.nodeType === Node.TEXT_NODE ? node : node.childNodes?.[Math.min(offset, (node.childNodes?.length || 1) - 1)];
-    if (!textNode || textNode.nodeType !== Node.TEXT_NODE) return '';
-    if (textNode !== node) offset = 0;
-    const text = textNode.textContent || '';
+    let guard = 0;
+    while (node && node.nodeType === Node.ELEMENT_NODE && guard < 12) {
+      node = node.childNodes[Math.min(offset, node.childNodes.length - 1)] || null;
+      offset = 0;
+      guard += 1;
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+    const text = node.textContent || '';
     if (offset === text.length) offset -= 1;
-    const isWord = character => /[\p{L}\p{M}'-]/u.test(character || '');
-    if (!isWord(text[offset])) return '';
+    const isWord = character => /[\p{L}\p{M}\p{N}'’-]/u.test(character || '');
+    if (!isWord(text[offset]) && !isWord(text[offset - 1])) return null;
+    if (!isWord(text[offset])) offset -= 1;
     let start = offset;
     let end = offset + 1;
     while (start > 0 && isWord(text[start - 1])) start -= 1;
     while (end < text.length && isWord(text[end])) end += 1;
-    return text.slice(start, end).replace(/^['-]+|['-]+$/g, '');
+    const word = text.slice(start, end).replace(/^['’\-]+|['’\-]+$/g, '');
+    if (!word || !/[\p{L}]/u.test(word)) return null;
+    const wordRange = document.createRange();
+    wordRange.setStart(node, start);
+    wordRange.setEnd(node, end);
+    return { word, rect: wordRange.getBoundingClientRect() };
   }
 
-  async function lookupWord(word, x, y, requestedSources = dictionarySources) {
-    if (!word || word.length > 48) return;
-    setDictionaryMenuOpen(false);
+  async function lookupWord(word, anchorRect, requestedSources = dictionarySources, options = {}) {
+    const lookupWord = String(word || '').trim().replace(/^['’\-]+|['’\-]+$/g, '');
+    if (!lookupWord || lookupWord.length > 60 || !anchorRect) return;
+    if (!options.keepMenu) {
+      setDictionaryMenuOpen(false);
+      setDictionaryMenuClosing(false);
+    }
     dictionaryLastOpenedAt.current = Date.now();
     const requestId = ++dictionaryRequest.current;
-    const maxHeight = Math.min(300, Math.round(window.innerHeight * 0.42));
-    const top = Math.max(12, Math.min(y + 12, window.innerHeight - maxHeight - 16));
-    const sources = DICTIONARY_SOURCES.filter(source => requestedSources.includes(source.id));
-    const results = sources.map(source => ({ sourceId: source.id, label: source.label, loading: true, definitions: [], error: '' }));
-    setDictionaryLookup({ word, results, position: { top, maxHeight } });
-    await Promise.all(sources.map(async source => {
-      let timeoutId = 0;
+    const sourceById = new Map(DICTIONARY_SOURCES.map(source => [source.id, source]));
+    const sources = requestedSources.map(id => sourceById.get(id)).filter(Boolean);
+    const selectedSources = sources.length ? sources : [DICTIONARY_SOURCES[0]];
+    const gap = 10;
+    const edge = 12;
+    const desiredHeight = Math.min(300, window.innerHeight * 0.42);
+    const bottomNavTop = document.querySelector('.bottom-navigation-shell')?.getBoundingClientRect().top ?? window.innerHeight;
+    const safeBottom = Math.max(edge, bottomNavTop - edge);
+    const spaceAbove = Math.max(0, anchorRect.top - edge - gap);
+    const spaceBelow = Math.max(0, safeBottom - anchorRect.bottom - gap);
+    const placeBelow = spaceBelow >= desiredHeight || spaceBelow >= spaceAbove;
+    const availableSpace = placeBelow ? spaceBelow : spaceAbove;
+    const maxHeight = Math.min(desiredHeight, availableSpace);
+    const top = placeBelow ? anchorRect.bottom + gap : anchorRect.top - gap - maxHeight;
+    const wordKey = lookupWord.toLocaleLowerCase();
+    const results = selectedSources.map(source => {
+      const cached = dictionaryCache.current.get(`${source.id}:${wordKey}`);
+      return { sourceId: source.id, label: source.label, loading: !cached, error: '', ...(cached || {}) };
+    });
+    setDictionaryLookup({ word: lookupWord, anchorRect, results, position: { top, maxHeight } });
+    const pending = selectedSources.filter(source => !dictionaryCache.current.has(`${source.id}:${wordKey}`));
+    if (!pending.length) return;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+    const settle = (source, patch) => {
+      if (requestId !== dictionaryRequest.current) return;
+      setDictionaryLookup(current => current?.results
+        ? { ...current, results: current.results.map(result => result.sourceId === source.id ? { ...result, ...patch } : result) }
+        : current);
+    };
+    await Promise.allSettled(pending.map(async source => {
       try {
-        const controller = new AbortController();
-        timeoutId = window.setTimeout(() => controller.abort(), 10000);
-        const value = await source.lookup(word, controller.signal);
-        if (!value) throw new Error(`No definition found in ${source.label}.`);
-        if (requestId === dictionaryRequest.current) setDictionaryLookup(current => current ? { ...current, results: current.results.map(result => result.sourceId === source.id ? { ...value, ...result, loading: false, error: '' } : result) } : current);
-      } catch (error) {
-        if (requestId === dictionaryRequest.current) setDictionaryLookup(current => current ? { ...current, results: current.results.map(result => result.sourceId === source.id ? { ...result, loading: false, error: error.message || `Could not reach ${source.label}.` } : result) } : current);
-      } finally {
-        window.clearTimeout(timeoutId);
+        const value = await source.lookup(lookupWord, controller.signal);
+        if (!value) { settle(source, { loading: false, error: `No definition found in ${source.label}.` }); return; }
+        const result = { ...value, sourceId: source.id };
+        dictionaryCache.current.set(`${source.id}:${wordKey}`, result);
+        settle(source, { ...result, loading: false, error: '' });
+      } catch {
+        settle(source, { loading: false, error: controller.signal.aborted ? `${source.label} took too long to respond.` : `Couldn’t reach ${source.label}.` });
       }
     }));
+    window.clearTimeout(timeoutId);
   }
 
   async function openDictionaryAt(x, y, selectedText = '') {
-    const selectedWord = String(selectedText || '').match(/[\p{L}\p{M}][\p{L}\p{M}'-]*/u)?.[0] || '';
-    const word = selectedWord || wordAtPoint(x, y);
-    return lookupWord(word, x, y);
+    const selection = window.getSelection?.();
+    const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const text = String(selectedText || '').trim();
+    const target = text
+      ? { word: text, rect: selectedRange?.getBoundingClientRect?.() || { top: y, bottom: y, left: x, right: x, width: 1, height: 1 } }
+      : wordAtPoint(x, y);
+    if (target) {
+      selection?.removeAllRanges();
+      return lookupWord(target.word, target.rect);
+    }
+  }
+
+  function closeDictionaryMenu() {
+    window.clearTimeout(dictionaryMenuCloseTimer.current);
+    setDictionaryMenuClosing(true);
+    dictionaryMenuCloseTimer.current = window.setTimeout(() => {
+      setDictionaryMenuOpen(false);
+      setDictionaryMenuClosing(false);
+    }, 180);
+  }
+
+  function openDictionaryMenu() {
+    const button = dictionaryMenuButtonRef.current;
+    const popover = dictionaryPopoverRef.current;
+    if (!button || !popover) return;
+    const buttonRect = button.getBoundingClientRect();
+    const popoverRect = popover.getBoundingClientRect();
+    const gap = 6;
+    const edge = 10;
+    const width = popoverRect.width;
+    const desiredHeight = DICTIONARY_SOURCES.length * 42 + DICTIONARY_GROUPS.length * 30 + 12;
+    const bottomNavTop = document.querySelector('.bottom-navigation-shell')?.getBoundingClientRect().top ?? window.innerHeight;
+    const spaceBelow = Math.max(0, Math.min(window.innerHeight, bottomNavTop) - buttonRect.bottom - gap - edge);
+    const spaceAbove = Math.max(0, buttonRect.top - gap - edge);
+    const placeBelow = spaceBelow >= desiredHeight || spaceBelow >= spaceAbove;
+    const availableSpace = placeBelow ? spaceBelow : spaceAbove;
+    const maxHeight = Math.max(48, Math.min(desiredHeight, availableSpace));
+    const top = placeBelow ? buttonRect.bottom + gap : Math.max(edge, buttonRect.top - gap - maxHeight);
+    const left = Math.max(edge, Math.min(popoverRect.left, window.innerWidth - edge - width));
+    window.clearTimeout(dictionaryMenuCloseTimer.current);
+    setDictionaryMenuClosing(false);
+    // Match Books: dismiss native text-selection handles before drawing the picker.
+    window.getSelection()?.removeAllRanges();
+    setDictionaryMenuPosition({ top, left, width, maxHeight });
+    setDictionaryMenuOpen(true);
   }
 
   function toggleDictionaryMenu() {
-    if (dictionaryMenuOpen) { setDictionaryMenuOpen(false); return; }
-    const rect = dictionaryMenuButtonRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const width = Math.min(240, window.innerWidth - 24);
-    const height = Math.min(320, DICTIONARY_SOURCES.length * 42 + DICTIONARY_GROUPS.length * 30 + 20);
-    setDictionaryMenuPosition({ left: Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)), top: Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - height - 12)), width, maxHeight: height });
-    setDictionaryMenuOpen(true);
+    if (dictionaryMenuOpen && !dictionaryMenuClosing) closeDictionaryMenu();
+    else openDictionaryMenu();
+  }
+
+  function closePodcastDictionary() {
+    dictionaryRequest.current += 1;
+    window.getSelection()?.removeAllRanges();
+    if (dictionaryMenuOpen && !dictionaryMenuClosing) {
+      closeDictionaryMenu();
+      window.setTimeout(() => setDictionaryLookup(null), 180);
+      return;
+    }
+    setDictionaryMenuOpen(false);
+    setDictionaryLookup(null);
   }
 
   function toggleDictionarySource(sourceId) {
     if (!DICTIONARY_SOURCES.some(source => source.id === sourceId)) return;
-    const next = dictionarySources.includes(sourceId) ? dictionarySources.filter(id => id !== sourceId) : [...dictionarySources, sourceId];
+    let next;
+    if (dictionarySources.includes(sourceId)) {
+      if (dictionarySources.length === 1) return;
+      next = dictionarySources.filter(id => id !== sourceId);
+    } else next = [...dictionarySources, sourceId];
     if (!next.length) return;
     setDictionarySources(next);
-    if (dictionaryLookup?.word) lookupWord(dictionaryLookup.word, window.innerWidth / 2, dictionaryLookup.position.top, next);
+    if (dictionaryLookup?.word && dictionaryLookup.anchorRect) lookupWord(dictionaryLookup.word, dictionaryLookup.anchorRect, next, { keepMenu: true });
   }
 
   function beginDictionaryLongPress(x, y) {
@@ -389,77 +637,113 @@ export default function PodcastsPage({ hidden = false }) {
       setItems(cached.items);
       setError('');
       setLoading(false);
+      setLoadingMessage('');
       return;
     }
+    setItems(Array.isArray(cached?.items) ? cached.items : []);
     setLoading(true);
     setError('');
-    try {
-      const selected = requestedFilters.sources || ALL_SOURCE_IDS;
-      const tasks = [];
-      if (selected.includes('youtube')) {
-        const params = new URLSearchParams({ topics: requestedFilters.topics.join(','), range: requestedFilters.range });
-        tasks.push(fetch(apiUrl(`/api/podcasts?${params}`)).then(async response => {
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(data.error || 'Could not load YouTube podcasts.');
-          return data.items || [];
-        }));
-      }
-      const publisherSources = PODCAST_SOURCES.filter(source => selected.includes(source.id));
-      const publisherItems = [];
-      const topicSearch = requestedFilters.topics.map(topic => TOPIC_SEARCH_TERMS[topic]).filter(Boolean).join(' OR ');
-      const publisherSearch = `(podcast OR interview OR "in conversation" OR "fireside chat" OR "Q&A") (${topicSearch})`;
-      let nextSource = 0;
-      const workers = Array.from({ length: Math.min(5, publisherSources.length) }, async () => {
-        while (nextSource < publisherSources.length) {
-          const source = publisherSources[nextSource++];
-          try {
-            // Search each publisher's site for its podcast/interview coverage. The regular
-            // publisher feeds can be topic feeds (such as an AI-only RSS feed), so they
-            // must not decide what kind of podcast content appears here.
-            const result = await sourceService.current.searchSource(source, publisherSearch, requestedFilters.range);
-            for (const article of result.items || []) {
-              if (!podcastTerms.test(`${article.title} ${article.summary} ${(article.rssCats || []).join(' ')}`)) continue;
-              const text = `${article.title} ${article.summary} ${(article.rssCats || []).join(' ')}`;
-              if (!requestedFilters.topics.some(topic => matchesTopic(text, topic))) continue;
-              publisherItems.push({
-                id: `source:${source.id}:${article.link}`, provider: 'publisher', sourceId: source.id,
-                title: article.title, channel: source.name, description: article.summary || '',
-                publishedAt: article.date ? new Date(article.date).toISOString() : '', thumbnail: article.img || '',
-                category: sourceCategory(text), url: article.link
-              });
-            }
-          } catch (sourceError) {
-            console.warn(`Podcast feed unavailable for ${source.name}:`, sourceError?.message || 'feed request failed');
-          }
-        }
-      });
-      const youtubeResult = tasks.length ? tasks[0].then(items => ({ items }), error => ({ error })) : Promise.resolve({ items: [] });
-      const [youtube,] = await Promise.all([youtubeResult, Promise.all(workers)]);
-      if (requestId !== feedRequest.current) return;
-      let merged = [...(youtube.items || []), ...publisherItems];
-      const sinceMs = { '24h': 86400000, '7d': 604800000, '30d': 2592000000 }[requestedFilters.range];
-      if (sinceMs) merged = merged.filter(item => !item.publishedAt || Date.now() - Date.parse(item.publishedAt) <= sinceMs);
-      const seen = new Set();
-      merged = merged.filter(item => {
-        const key = item.url || item.id;
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
+    const selected = requestedFilters.sources || ALL_SOURCE_IDS;
+    const includeYouTube = selected.includes('youtube');
+    const publisherSources = PODCAST_SOURCES.filter(source => selected.includes(source.id));
+    const totalSources = publisherSources.length + (includeYouTube ? 1 : 0);
+    const publisherItems = [];
+    const completedPublisherIds = new Set();
+    let youtubeItems = [];
+    let youtubeError = null;
+    let youtubeSucceeded = false;
+    let completedSources = 0;
+    setLoadingMessage(`Updating podcasts… 0/${totalSources} sources checked`);
+    const getVisibleItems = () => {
+      const retainedCache = (cached?.items || []).filter(item => {
+        if (item.provider === 'publisher' && completedPublisherIds.has(item.sourceId)) return false;
+        if (item.provider !== 'publisher' && youtubeSucceeded) return false;
         return true;
-      }).sort((a, b) => Date.parse(b.publishedAt || 0) - Date.parse(a.publishedAt || 0));
-      if (youtube.error && !publisherItems.length) throw youtube.error;
+      });
+      return mergePodcastItems([...youtubeItems, ...publisherItems, ...retainedCache], requestedFilters.range);
+    };
+    const publishProgress = () => {
+      if (requestId !== feedRequest.current) return;
+      setItems(getVisibleItems());
+      setLoadingMessage(`Updating podcasts… ${completedSources}/${totalSources} sources checked`);
+    };
+    const completeSource = () => {
+      completedSources += 1;
+      publishProgress();
+    };
+    const youtubeTask = includeYouTube ? (async () => {
+      try {
+        const params = new URLSearchParams({ topics: requestedFilters.topics.join(','), range: requestedFilters.range });
+        if (refresh) params.set('refresh', String(Date.now()));
+        const response = await fetch(apiUrl(`/api/podcasts?${params}`), { cache: refresh ? 'no-store' : 'default' });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Could not load YouTube podcasts.');
+        youtubeItems = data.items || [];
+        youtubeSucceeded = true;
+      } catch (error) {
+        youtubeError = error;
+      } finally {
+        completeSource();
+      }
+    })() : Promise.resolve();
+    let nextSource = 0;
+    const workers = Array.from({ length: Math.min(5, publisherSources.length) }, async () => {
+      while (nextSource < publisherSources.length) {
+        const source = publisherSources[nextSource++];
+        try {
+          // Read the publisher's own feed and keep entries whose title or feed section
+          // identifies them as a podcast, interview, or conversation.
+          const result = await sourceService.current.loadSource(source, false);
+          const articles = (result.items || []).filter(article => {
+            const text = `${article.title} ${article.summary} ${(article.rssCats || []).join(' ')}`;
+            const sectionText = `${article.title} ${(article.rssCats || []).join(' ')}`;
+            return podcastTerms.test(sectionText)
+              && isEnglishContent(`${article.title} ${article.summary}`)
+              && requestedFilters.topics.some(topic => matchesTopic(text, topic));
+          });
+          completedPublisherIds.add(source.id);
+          for (const article of articles) {
+            const text = `${article.title} ${article.summary} ${(article.rssCats || []).join(' ')}`;
+            const matchedTopics = requestedFilters.topics.filter(topic => matchesTopic(text, topic));
+            const categories = matchedTopics.map(topic => TOPICS.find(value => value.id === topic)?.name).filter(Boolean);
+            publisherItems.push({
+              id: `source:${source.id}:${article.link}`, provider: 'publisher', sourceId: source.id,
+              title: article.title, channel: source.name, description: article.summary || '',
+              publishedAt: article.date ? new Date(article.date).toISOString() : '', thumbnail: article.img || '',
+              category: categories[0] || sourceCategory(text), categories, url: article.link
+            });
+          }
+        } catch (sourceError) {
+          console.warn(`Podcast feed unavailable for ${source.name}:`, sourceError?.message || 'feed request failed');
+        }
+        completeSource();
+      }
+    });
+    try {
+      await Promise.all([youtubeTask, ...workers]);
+      if (requestId !== feedRequest.current) return;
+      const merged = getVisibleItems();
       setItems(merged);
-      setError(youtube.error ? 'YouTube is unavailable; showing matching podcast and interview items from your news sources.' : '');
+      const publisherFallbackCount = merged.filter(item => item.provider === 'publisher').length;
+      setError(youtubeError
+        ? publisherFallbackCount
+          ? 'YouTube is unavailable; showing matching podcast and interview items from your selected publishers.'
+          : `${youtubeError.message} No matching podcast or interview items were found from the selected publishers for this topic and date range.`
+        : '');
       saveFeedCache(feedCacheKey(requestedFilters), merged);
     } catch (loadError) {
       if (requestId !== feedRequest.current) return;
       setError(loadError.message || 'Could not load podcasts and interviews.');
     } finally {
-      if (requestId === feedRequest.current) setLoading(false);
+      if (requestId === feedRequest.current) {
+        setLoading(false);
+        setLoadingMessage('');
+      }
     }
   }, [filters]);
 
   useEffect(() => {
-    try { window.localStorage.setItem(FILTERS_KEY, JSON.stringify(filters)); } catch { /* Keep filters available for this session. */ }
+    try { window.localStorage.setItem(FILTERS_KEY, JSON.stringify({ ...filters, version: FILTERS_VERSION })); } catch { /* Keep filters available for this session. */ }
   }, [filters]);
 
   useEffect(() => {
@@ -551,7 +835,7 @@ export default function PodcastsPage({ hidden = false }) {
   const activeTopicName = activeTopicId === 'all' ? '' : TOPICS.find(topic => topic.id === activeTopicId)?.name;
   const filteredItems = items.filter(item => {
     const needle = query.trim().toLowerCase();
-    const matchesTopic = !activeTopicName || item.category === activeTopicName;
+    const matchesTopic = !activeTopicName || (item.categories || [item.category]).includes(activeTopicName);
     return matchesTopic && (!needle || `${item.title} ${item.channel} ${item.description} ${item.category}`.toLowerCase().includes(needle));
   });
   const pageCount = Math.ceil(filteredItems.length / pageSize);
@@ -566,7 +850,7 @@ export default function PodcastsPage({ hidden = false }) {
   }
 
   function openPodcast(item) {
-    setDictionaryLookup(null);
+    closePodcastDictionary();
     setSelectedId(item.id);
     setActiveMode('detailed');
     selectSummaryMode(item, 'detailed');
@@ -574,9 +858,7 @@ export default function PodcastsPage({ hidden = false }) {
   }
 
   function backToPodcasts() {
-    dictionaryRequest.current += 1;
-    setDictionaryLookup(null);
-    setDictionaryMenuOpen(false);
+    closePodcastDictionary();
     setSelectedId('');
     setActiveMode('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -637,11 +919,17 @@ export default function PodcastsPage({ hidden = false }) {
         </div>
       </section>
     </div>}
-    {selectedPodcast && dictionaryLookup && <aside className="reader-dictionary-popover podcast-dictionary-popover" role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
+    {selectedPodcast && dictionaryLookup && createPortal(<aside className="reader-dictionary-popover" ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
       <header>
-        <div><h2>{dictionaryLookup.word}</h2></div>
-        <button ref={dictionaryMenuButtonRef} type="button" className="reader-dictionary-source reader-dictionary-source-menu" aria-label="Choose dictionaries" title="Choose dictionaries" aria-haspopup="listbox" aria-expanded={dictionaryMenuOpen} onClick={toggleDictionaryMenu} />
-        <button type="button" className="reader-dictionary-close" aria-label="Close definition" onClick={() => { dictionaryRequest.current += 1; setDictionaryMenuOpen(false); setDictionaryLookup(null); }}>X</button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <h2>{dictionaryLookup.word}</h2>
+          <button type="button" className="reader-dictionary-audio" title="Play pronunciation" aria-label={`Play pronunciation of ${dictionaryLookup.word}`} onClick={() => {
+            const audioUrl = dictionaryLookup.results.find(result => result.audioUrl)?.audioUrl;
+            if (audioUrl) new Audio(audioUrl).play().catch(error => console.error('Dictionary audio playback failed:', error));
+          }}>🔊</button>
+        </div>
+        <button ref={dictionaryMenuButtonRef} type="button" className="reader-dictionary-source reader-dictionary-source-menu" aria-label="Choose dictionaries" title="Choose dictionaries" aria-haspopup="listbox" aria-expanded={dictionaryMenuOpen && !dictionaryMenuClosing} onClick={toggleDictionaryMenu} />
+        <button type="button" className="reader-dictionary-close" aria-label="Close definition" onClick={closePodcastDictionary}>×</button>
       </header>
       <div className="reader-dictionary-results">
         {dictionaryLookup.results.map(result => <section className="reader-dictionary-block" key={result.sourceId}>
@@ -653,25 +941,24 @@ export default function PodcastsPage({ hidden = false }) {
           </>}
         </section>)}
       </div>
-    </aside>}
+    </aside>, document.body)}
     {dictionaryMenuOpen && dictionaryMenuPosition && createPortal(
-      <div className="reader-dictionary-menu" role="listbox" aria-multiselectable="true" aria-label="Choose dictionaries" style={{ top: `${dictionaryMenuPosition.top}px`, left: `${dictionaryMenuPosition.left}px`, width: `${dictionaryMenuPosition.width}px`, maxHeight: `${dictionaryMenuPosition.maxHeight}px` }}>
-        <div className="podcast-dictionary-menu-list">
-          {DICTIONARY_GROUPS.map(group => {
-            const sources = DICTIONARY_SOURCES.filter(source => source.group === group.id);
-            if (!sources.length) return null;
-            return <div className="reader-dictionary-menu-group" role="group" aria-label={group.label} key={group.id}>
-              <span className="reader-dictionary-menu-group-label" aria-hidden="true">{group.label}</span>
-              {sources.map(source => {
-            const active = dictionarySources.includes(source.id);
-                return <button key={source.id} type="button" role="option" aria-selected={active} className={active ? 'is-active' : ''} onClick={() => toggleDictionarySource(source.id)}><span className="reader-dictionary-menu-check" aria-hidden="true">{active ? '✓' : ''}</span>{source.label}</button>;
-              })}
-            </div>;
-          })}
-        </div>
+      <div className={`reader-dictionary-menu${dictionaryMenuClosing ? ' is-closing' : ''}`} ref={dictionaryMenuRef} role="listbox" aria-multiselectable="true" aria-label="Choose dictionaries" style={{ top: `${dictionaryMenuPosition.top}px`, left: `${dictionaryMenuPosition.left}px`, width: `${dictionaryMenuPosition.width}px`, maxHeight: `${dictionaryMenuPosition.maxHeight}px` }}>
+        {DICTIONARY_GROUPS.map(group => {
+          const sources = DICTIONARY_SOURCES.filter(source => source.group === group.id);
+          if (!sources.length) return null;
+          return <div className="reader-dictionary-menu-group" role="group" aria-label={group.label} key={group.id}>
+            <span className="reader-dictionary-menu-group-label" aria-hidden="true">{group.label}</span>
+            {sources.map(source => {
+              const active = dictionarySources.includes(source.id);
+              return <button key={source.id} type="button" role="option" aria-selected={active} className={active ? 'is-active' : ''} onClick={() => toggleDictionarySource(source.id)}><span className="reader-dictionary-menu-check" aria-hidden="true">{active ? '✓' : ''}</span>{source.label}</button>;
+            })}
+          </div>;
+        })}
       </div>,
       document.body
     )}
+    {loading && loadingMessage && <p className="note info research-refresh-progress" role="status" aria-live="polite">{loadingMessage}</p>}
     {loading && !items.length && <div className="podcasts-state" role="status">Finding podcasts and interviews from selected sources…</div>}
     {error && <div className="podcasts-state podcasts-error" role="alert">{error}</div>}
     {!loading && !error && !items.length && <div className="podcasts-state">No matching podcasts found. Try refreshing later.</div>}

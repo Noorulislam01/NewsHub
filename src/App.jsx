@@ -717,7 +717,7 @@ function NewsHubApp({ startupDocument = null }) {
           onToggleRead={readLibrary.toggleReadArticle}
           onRequireLogin={requireLogin}
         />
-        <PodcastsPage hidden={activeTab !== 'podcasts'} />
+        <PodcastsPage hidden={activeTab !== 'podcasts'} authUser={auth.user} />
       </main>
       {!readerIsVisible && !filtersOpen && (activeTab === 'home' || activeTab === 'research') && !(activeTab === 'home' && newsSearchOpen) && <div className="ask-floating-button ui">
         <button className="ask-floating-button-inner" type="button" onClick={handleAskMe} aria-label="Open Ask Me" title="Ask Me">

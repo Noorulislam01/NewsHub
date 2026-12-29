@@ -491,11 +491,13 @@ body.filters-open{overflow:hidden}
 .bottom-tab.is-active.is-news{border-color:color-mix(in srgb,var(--ok) 28%,var(--line));background:color-mix(in srgb,var(--ok) 10%,var(--surface));color:var(--ok)}
 .bottom-tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .bottom-tab small{position:absolute;top:1px;left:calc(50% + 9px);min-width:16px;padding:1px 4px;border-radius:10px;background:var(--accent);color:var(--accent-ink);font:700 .62rem/1.25 var(--app-font-ui);text-align:center}
-.ask-floating-button{position:fixed;z-index:46;left:calc(15px + env(safe-area-inset-left,0px));bottom:calc(76px + env(safe-area-inset-bottom,0px));width:60px;height:60px;padding:8px;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);box-shadow:0 4px 18px rgba(0,0,0,.16)}
+.ask-floating-button{position:fixed;z-index:46;right:calc(24px + env(safe-area-inset-right,0px));bottom:calc(146px + env(safe-area-inset-bottom,0px));width:60px;height:60px;padding:8px;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--chip);box-shadow:0 4px 18px rgba(0,0,0,.16)}
 .ask-floating-button-inner{width:42px;height:42px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;background:var(--accent);color:var(--accent-ink);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:transform .16s ease,box-shadow .16s ease}
 .ask-floating-button-inner:hover{transform:scale(1.05);box-shadow:0 4px 12px rgba(0,0,0,.18)}
 .ask-floating-button-inner:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .ask-floating-button svg{width:20px;height:20px;stroke-width:2}
+.ask-floating-button-inner{font:800 .88rem/1 var(--app-font-ui);letter-spacing:-.04em}
+@media(max-width:520px){.ask-floating-button{right:calc(12px + env(safe-area-inset-right,0px))}}
 .research-page{width:100%;max-width:1120px;min-height:0;margin:8px auto 0;padding-bottom:0;display:flex;flex-direction:column;gap:16px}
 .research-page[hidden]{display:none}
 .ai-news-toolbar{display:flex;align-items:center;gap:10px}
@@ -570,7 +572,7 @@ body.filters-open{overflow:hidden}
 .podcast-summary-tab:hover{border-color:var(--accent);color:var(--ink)}
 .podcast-summary-tab.is-active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface));color:var(--accent)}
 .podcast-summary-tab:focus-visible,.podcast-back-button:focus-visible,.podcast-youtube-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.podcast-summary-tabpanel{min-height:100px;padding:13px;border:1px solid var(--line);border-radius:11px;background:var(--chip)}
+.podcast-summary-tabpanel{min-height:100px;padding:0;border:0;border-radius:0;background:transparent}
 .podcast-summary-tabpanel.is-centered{display:grid;place-items:center;text-align:center}
 .podcast-summary-state{width:min(100%,560px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;font-size:.88rem;line-height:1.5}
 .podcast-summary-prompt{color:var(--mute)}
@@ -586,9 +588,9 @@ body.filters-open{overflow:hidden}
 .podcast-summary-qa-item{padding:.65rem 0;border-bottom:1px solid var(--line)}
 .podcast-summary-qa-item:first-of-type{padding-top:0}
 .podcast-summary-qa-item:last-child{padding-bottom:0;border-bottom:0}
-.podcast-summary-qa-item p{margin:0 0 .35rem}
-.podcast-summary-qa-item p:last-child{margin:0}
-.podcast-summary-qa-item p>strong{color:var(--accent)}
+.podcast-summary-copy .podcast-qa-line{display:grid;grid-template-columns:22px minmax(0,1fr);align-items:start;gap:.55rem;margin:0 0 .45rem;font-size:.84rem;line-height:1.55}
+.podcast-summary-copy .podcast-qa-line:last-child{margin:0}
+.podcast-qa-label{width:22px;height:22px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:7px;background:color-mix(in srgb,var(--accent) 10%,var(--surface));color:var(--accent);font:750 .68rem/1 var(--app-font-ui)}
 .podcast-qa-pagination{margin-top:1rem;padding-top:.8rem;display:flex;align-items:center;justify-content:space-between;gap:.75rem;border-top:1px solid var(--line);color:var(--mute);font:500 .78rem var(--app-font-ui)}
 .podcast-qa-pagination .pagination-button{min-width:76px}
 @media(max-width:460px){.podcast-qa-pagination{flex-wrap:wrap;justify-content:center}.podcast-qa-pagination span{order:-1;width:100%;text-align:center}}

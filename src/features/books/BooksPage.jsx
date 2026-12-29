@@ -84,6 +84,7 @@ const IS_IOS_WEBKIT = typeof navigator !== 'undefined'
   && (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1));
 export const READER_PROGRESS_STORAGE_KEY = 'onh_book_reader_progress_v1';
 export const READER_PREFS_STORAGE_KEY = 'onh_book_reader_prefs_v1';
+export const READER_DICTIONARY_SOURCES_EVENT = 'onh-reader-dictionary-sources-change';
 const PINNED_FOLDERS_STORAGE_KEY = 'onh_book_pinned_folders_v1';
 const MAX_PINNED_FOLDERS = 3;
 const BOOK_LIST_COLUMNS = 'id,title,storage_path,file_size,page_count,created_at,format';
@@ -2535,7 +2536,18 @@ export default function BooksPage({ hidden = false, authUser, authLoading = fals
   useEffect(() => {
     if (!authUser?.id || readerPrefsUserIdRef.current !== authUser.id) return;
     saveReaderPrefs(authUser.id, { pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll, dictionarySources });
+    window.dispatchEvent(new CustomEvent(READER_DICTIONARY_SOURCES_EVENT, { detail: { userId: authUser.id, dictionarySources } }));
   }, [authUser?.id, pdfTone, readerTextTone, pdfZoom, readerTextZoom, pdfScroll, dictionarySources]);
+  useEffect(() => {
+    const syncDictionarySources = event => {
+      if (event.detail?.userId !== authUser?.id || !Array.isArray(event.detail.dictionarySources)) return;
+      const valid = event.detail.dictionarySources.filter(id => DICTIONARY_SOURCES.some(source => source.id === id));
+      if (!valid.length) return;
+      setDictionarySources(current => current.length === valid.length && current.every((id, index) => id === valid[index]) ? current : valid);
+    };
+    window.addEventListener(READER_DICTIONARY_SOURCES_EVENT, syncDictionarySources);
+    return () => window.removeEventListener(READER_DICTIONARY_SOURCES_EVENT, syncDictionarySources);
+  }, [authUser?.id]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fileInput = useRef(null);
   const pdfRef = useRef(null);
