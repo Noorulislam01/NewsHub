@@ -571,7 +571,7 @@ function NewsHubApp({ startupDocument = null }) {
       <div className={`account-drawer-layer${accountMenuOpen ? ' is-open' : ''}`} aria-hidden={!accountMenuOpen}>
         <button className="account-drawer-backdrop" type="button" aria-label="Close account menu" tabIndex={accountMenuOpen ? 0 : -1} onClick={() => setAccountMenuOpen(false)} />
         <aside className="account-drawer" id="accountDrawer" aria-label="Account menu" inert={!accountMenuOpen}>
-          <ToolsPage authUser={auth.user} theme={preferences.theme} onThemeChange={changeTheme} textFont={preferences.font} textSize={preferences.size} onTextFontChange={changeTextFont} onTextSizeChange={changeTextSize} installAvailable={installAvailable} onInstall={installApp} onSignOut={signOut} onRequireLogin={requireLogin} onChangePassword={openPasswordChange} />
+          <ToolsPage authUser={auth.user} theme={preferences.theme} onThemeChange={changeTheme} textFont={preferences.font} textSize={preferences.size} onTextFontChange={changeTextFont} onTextSizeChange={changeTextSize} installAvailable={installAvailable} onInstall={installApp} onSignOut={signOut} onRequireLogin={requireLogin} onChangePassword={openPasswordChange} onAskMe={() => { setAccountMenuOpen(false); handleAskMe(); }} />
         </aside>
       </div>
       <FilterPanel
@@ -719,11 +719,6 @@ function NewsHubApp({ startupDocument = null }) {
         />
         <PodcastsPage hidden={activeTab !== 'podcasts'} authUser={auth.user} />
       </main>
-      {!readerIsVisible && !filtersOpen && (activeTab === 'home' || activeTab === 'research') && !(activeTab === 'home' && newsSearchOpen) && <div className="ask-floating-button ui">
-        <button className="ask-floating-button-inner" type="button" onClick={handleAskMe} aria-label="Open Ask Me" title="Ask Me">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 5.75A2.75 2.75 0 0 1 7.75 3h8.5A2.75 2.75 0 0 1 19 5.75v7.5A2.75 2.75 0 0 1 16.25 16H10l-5 4v-6.5A2.75 2.75 0 0 1 5 13V5.75Z"/><path d="M8 8h8M8 11.5h5"/></svg>
-        </button>
-      </div>}
       {activeTab === 'home' && newsView === 'news' && !filtersOpen && !feed.showingSaved && !sharedArticle && <form className={`research-search home-news-search${newsSearchOpen ? ' is-open' : ''}`} role="search" onSubmit={event => {
         event.preventDefault();
         if (!newsSearchOpen) return;

@@ -11,12 +11,13 @@ function ActionIcon({ type }) {
     textSize: <><path d="M4 19 8 8l4 11" /><path d="M5.6 15h4.8" /><path d="M15 19h5m-2.5 0v-7m-1.8 1.4L17.5 11l1.8 1.4" /></>,
     install: <path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4" />,
     share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.6 6.6-4.2m-6.6 9 6.6 4.2" /></>,
+    ask: <><path d="M5 5.75A2.75 2.75 0 0 1 7.75 3h8.5A2.75 2.75 0 0 1 19 5.75v7.5A2.75 2.75 0 0 1 16.25 16H10l-5 4v-6.5A2.75 2.75 0 0 1 5 13V5.75Z" /><path d="M8 8h8M8 11.5h5" /></>,
     ai: <><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z" /><path d="M19 15l.9 2.6L22.5 18.5l-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z" /></>
   };
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[type]}</svg>;
 }
 
-export default function ToolsPage({ authUser, theme, onThemeChange, textFont, textSize, onTextFontChange, onTextSizeChange, installAvailable, onInstall, onSignOut, onRequireLogin, onChangePassword }) {
+export default function ToolsPage({ authUser, theme, onThemeChange, textFont, textSize, onTextFontChange, onTextSizeChange, installAvailable, onInstall, onSignOut, onRequireLogin, onChangePassword, onAskMe }) {
   const [shareFeedback, setShareFeedback] = useState('');
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -232,6 +233,9 @@ export default function ToolsPage({ authUser, theme, onThemeChange, textFont, te
       </div>
       <h2 className="tools-page-group-heading">App</h2>
       <div className="tools-page-actions" aria-label="App tools">
+        <button className="tools-page-action" type="button" onClick={onAskMe}>
+          <span className="tools-page-icon"><ActionIcon type="ask" /></span><span><strong>Ask Me</strong><small>Ask a question about news and research</small></span><span className="tools-page-chevron" aria-hidden="true">›</span>
+        </button>
         {installAvailable && <button className="tools-page-action" type="button" onClick={onInstall}>
           <span className="tools-page-icon"><ActionIcon type="install" /></span><span><strong>Install app</strong><small>Add One News Hub to your device</small></span><span className="tools-page-chevron" aria-hidden="true">›</span>
         </button>}
