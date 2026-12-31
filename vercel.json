@@ -6,10 +6,13 @@
       "maxDuration": 60
     },
     "api/podcasts.mjs": {
-      "maxDuration": 15
+      "maxDuration": 60
     },
     "api/podcast-summary.mjs": {
       "maxDuration": 300
+    },
+    "api/podcast-sync.mjs": {
+      "maxDuration": 60
     },
     "api/news-feed.mjs": {
       "maxDuration": 10
@@ -32,5 +35,19 @@
     "api/reader-translate.mjs": {
       "maxDuration": 45
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/podcast-sync?mode=discovery",
+      "schedule": "0 */12 * * *"
+    },
+    {
+      "path": "/api/podcast-sync?mode=channels",
+      "schedule": "0 */3 * * *"
+    },
+    {
+      "path": "/api/podcast-sync?mode=metadata",
+      "schedule": "0 6 * * *"
+    }
+  ]
 }

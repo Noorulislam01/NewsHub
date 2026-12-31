@@ -28,6 +28,18 @@ export function MultiSelect({ id, label, items, selected, allText, allSelection,
   }, [open]);
 
   const filteredItems = items.filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
+  const itemGroups = [];
+  const itemGroupsByName = new Map();
+  for (const item of filteredItems) {
+    const groupName = item.group || '';
+    let group = itemGroupsByName.get(groupName);
+    if (!group) {
+      group = { name: groupName, items: [] };
+      itemGroupsByName.set(groupName, group);
+      itemGroups.push(group);
+    }
+    group.items.push(item);
+  }
 
   function openPanel() {
     setDraft(selected);
@@ -68,12 +80,13 @@ export function MultiSelect({ id, label, items, selected, allText, allSelection,
               <button className="panel-close" type="button" aria-label={`Cancel ${label} selection`} onClick={closePanel}>×</button>
             </div>
             <div className="list">
-              {filteredItems.length ? filteredItems.map(item => (
-                <label key={item.id}>
+              {itemGroups.length ? itemGroups.map(group => <div className="filter-select-group" key={group.name || 'ungrouped'}>
+                {group.name && <h3 className="filter-select-group-title">{group.name}</h3>}
+                {group.items.map(item => <label key={`${group.name}-${item.id}`}>
                   <input type="checkbox" checked={draft.includes(item.id)} onChange={() => toggle(item.id)} />
                   {item.name}
-                </label>
-              )) : <div className="empty">No match</div>}
+                </label>)}
+              </div>) : <div className="empty">No match</div>}
             </div>
             <div className="panel-footer">
               <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search…" aria-label={`Search ${label}`} />

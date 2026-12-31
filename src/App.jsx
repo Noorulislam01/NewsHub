@@ -27,7 +27,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
 const ACTIVE_TAB_STORAGE_KEY = 'onh_active_tab';
 const NEWS_VIEW_STORAGE_KEY = 'onh_news_view';
-const VALID_APP_TABS = new Set(['home', 'research', 'books', 'podcasts', 'ask', 'library']);
+const VALID_APP_TABS = new Set(['home', 'research', 'books', 'podcasts', 'people', 'ask', 'library']);
 
 function readActiveTab() {
   if (readSharedArticle()) return 'home';
@@ -717,7 +717,7 @@ function NewsHubApp({ startupDocument = null }) {
           onToggleRead={readLibrary.toggleReadArticle}
           onRequireLogin={requireLogin}
         />
-        <PodcastsPage hidden={activeTab !== 'podcasts'} authUser={auth.user} />
+        <PodcastsPage hidden={activeTab !== 'podcasts' && activeTab !== 'people'} authUser={auth.user} section={activeTab === 'people' ? 'people' : 'podcasts'} />
       </main>
       {activeTab === 'home' && newsView === 'news' && !filtersOpen && !feed.showingSaved && !sharedArticle && <form className={`research-search home-news-search${newsSearchOpen ? ' is-open' : ''}`} role="search" onSubmit={event => {
         event.preventDefault();
@@ -774,10 +774,10 @@ function NewsHubApp({ startupDocument = null }) {
             setFiltersOpen(false);
             feed.setShowingSaved(false);
             if (!restoreBooksScroll.current) window.scrollTo({ top: 0, behavior: 'smooth' });
-          } else if (tab === 'podcasts') {
-            if (activeTab !== 'podcasts') {
+          } else if (tab === 'podcasts' || tab === 'people') {
+            if (activeTab !== tab) {
               rememberCurrentSectionScroll();
-              setActiveTab('podcasts');
+              setActiveTab(tab);
               setFiltersOpen(false);
               feed.setShowingSaved(false);
               window.scrollTo({ top: 0, behavior: 'smooth' });
