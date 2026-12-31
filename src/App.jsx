@@ -27,7 +27,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 const CATEGORY_NAV_SCROLL_KEY = 'inh_category_nav_scroll';
 const ACTIVE_TAB_STORAGE_KEY = 'onh_active_tab';
 const NEWS_VIEW_STORAGE_KEY = 'onh_news_view';
-const VALID_APP_TABS = new Set(['home', 'research', 'books', 'podcasts', 'people', 'ask', 'library']);
+const VALID_APP_TABS = new Set(['home', 'research', 'books', 'podcasts', 'ask', 'library']);
 
 function readActiveTab() {
   if (readSharedArticle()) return 'home';
@@ -277,16 +277,16 @@ function NewsHubApp({ startupDocument = null }) {
   }), []);
 
   // Android's hardware/gesture back button is never delivered to the WebView, so route it
-  // to the app's own history navigation. Opening a book or a book folder pushes a history
-  // entry that closes on popstate, so going back closes those views. When the current entry
-  // is not one of them there is nothing to return to, so the app exits instead.
+  // to the app's own history navigation. Opening a book, folder, or podcast detail pushes a
+  // history entry that closes on popstate, so going back closes those views. When the current
+  // entry is not one of them there is nothing to return to, so the app exits instead.
   useEffect(() => {
     if (!isNativeApp()) return undefined;
     let cancelled = false;
     let listener;
     CapacitorApp.addListener('backButton', () => {
       const state = window.history.state;
-      const hasAppView = Boolean(state && (state.onhBookReader || state.onhBookFolder));
+      const hasAppView = Boolean(state && (state.onhBookReader || state.onhBookFolder || state.onhPodcastDetail));
       if (hasAppView) window.history.back();
       else CapacitorApp.exitApp();
     }).then(handle => {
@@ -717,7 +717,7 @@ function NewsHubApp({ startupDocument = null }) {
           onToggleRead={readLibrary.toggleReadArticle}
           onRequireLogin={requireLogin}
         />
-        <PodcastsPage hidden={activeTab !== 'podcasts' && activeTab !== 'people'} authUser={auth.user} section={activeTab === 'people' ? 'people' : 'podcasts'} />
+        <PodcastsPage hidden={activeTab !== 'podcasts'} authUser={auth.user} />
       </main>
       {activeTab === 'home' && newsView === 'news' && !filtersOpen && !feed.showingSaved && !sharedArticle && <form className={`research-search home-news-search${newsSearchOpen ? ' is-open' : ''}`} role="search" onSubmit={event => {
         event.preventDefault();
@@ -774,7 +774,7 @@ function NewsHubApp({ startupDocument = null }) {
             setFiltersOpen(false);
             feed.setShowingSaved(false);
             if (!restoreBooksScroll.current) window.scrollTo({ top: 0, behavior: 'smooth' });
-          } else if (tab === 'podcasts' || tab === 'people') {
+          } else if (tab === 'podcasts') {
             if (activeTab !== tab) {
               rememberCurrentSectionScroll();
               setActiveTab(tab);

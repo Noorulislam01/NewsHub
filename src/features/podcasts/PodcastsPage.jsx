@@ -541,7 +541,7 @@ function PodcastAskGemini({ item }) {
       <div className="reader-action-dock-inner">
         <form className="reader-question-form podcast-ask-entry" onSubmit={ask}>
           <button className="reader-summary-inline podcast-ask-summary" type="button" onClick={summarize} disabled={loading} aria-label="Summarize this podcast">{loadingKind === 'summary' ? 'Preparing…' : 'Summarize'}</button>
-          <input value={question} onChange={event => setQuestion(event.target.value)} onFocus={() => setOpen(true)} maxLength={2000} placeholder={contextStatus === 'ready' ? 'Ask Gemini about this podcast…' : contextStatus === 'error' ? 'Retry the video context in Ask Gemini…' : 'Preparing video context…'} aria-label="Ask Gemini about this podcast" disabled={loading || contextStatus !== 'ready'} />
+          <input value={question} onChange={event => setQuestion(event.target.value)} onFocus={() => setOpen(true)} maxLength={2000} placeholder="Ask about this podcast…" aria-label="Ask Gemini about this podcast" disabled={loading || contextStatus !== 'ready'} />
           <button className={`btn primary reader-question-submit${loading && loadingKind === 'question' ? ' is-loading' : ''}`} type="submit" aria-label={loading && loadingKind === 'question' ? 'Gemini is thinking' : 'Ask Gemini'} aria-busy={loading && loadingKind === 'question'} disabled={loading || contextStatus !== 'ready' || !question.trim()}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg></button>
         </form>
       </div>
@@ -1069,6 +1069,8 @@ export default function PodcastsPage({ hidden = false, authUser = null, section 
 
   function openPodcast(item) {
     closePodcastDictionary();
+    const previousState = window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
+    window.history.pushState({ ...previousState, onhPodcastDetail: `onh-podcast-${item.id}-${Date.now()}` }, '', window.location.href);
     setSelectedId(item.id);
     setActiveMode('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1080,6 +1082,26 @@ export default function PodcastsPage({ hidden = false, authUser = null, section 
     setActiveMode('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
+
+  useEffect(() => {
+    if (!selectedId) return undefined;
+    const historyKey = window.history.state?.onhPodcastDetail;
+    if (!historyKey) return undefined;
+    let returnedByPop = false;
+    const handlePopState = event => {
+      if (event.state?.onhPodcastDetail === historyKey) return;
+      if (event.state?.onhAppTab && event.state.onhAppTab !== 'podcasts') return;
+      returnedByPop = true;
+      closePodcastDictionary();
+      setSelectedId('');
+      setActiveMode('');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      if (!returnedByPop && window.history.state?.onhPodcastDetail === historyKey) window.history.back();
+    };
+  }, [selectedId]);
 
   function openFilters() {
     setDraftView(filters.view);
@@ -1267,9 +1289,6 @@ export default function PodcastsPage({ hidden = false, authUser = null, section 
     {selectedPodcast && <div className="podcast-detail-page" onTouchStart={handlePodcastTouchStart} onTouchMove={handlePodcastTouchMove} onTouchEnd={handlePodcastTouchEnd} onTouchCancel={clearDictionaryLongPress} onMouseUp={handlePodcastMouseUp} onContextMenu={handlePodcastContextMenu}>
       <div className="podcast-detail-topline">
         <button className="podcast-back-button" type="button" onClick={backToPodcasts} aria-label="Back to podcast list">← Back</button>
-        <a className="podcast-youtube-link" href={selectedPodcast.url} target="_blank" rel="noopener noreferrer" aria-label="Watch on YouTube" title="Watch on YouTube">
-          <svg className="podcast-youtube-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8Z"/><path fill="#fff" d="m9.6 15.6 6.3-3.6-6.3-3.6v7.2Z"/></svg>
-        </a>
       </div>
       <h1 id="podcastDetailTitle" className="sr-only">Podcast details</h1>
       <section className="podcast-summary-panel" aria-labelledby="podcastAnalysisTitle">
@@ -1304,10 +1323,12 @@ export default function PodcastsPage({ hidden = false, authUser = null, section 
       <dl className="podcast-detail-metadata" aria-label="Podcast details">
         <div><dt>Host</dt><dd>{podcastParticipant(selectedPodcast, 'host')}</dd></div>
         <div><dt>Guest / People</dt><dd>{selectedPodcast.people?.length ? selectedPodcast.people.join(', ') : podcastParticipant(selectedPodcast, 'guest')}</dd></div>
-        <div><dt>Industry</dt><dd>{(selectedPodcast.industryIds || []).map(id => PODCAST_INDUSTRIES.find(industry => industry.id === id)?.label).filter(Boolean).join(', ') || 'Not identified in video details'}</dd></div>
         <div><dt>Topics</dt><dd>{[...new Set([...(selectedPodcast.topicIds || []), ...(selectedPodcast.categories || [])])].map(podcastCategoryLabel).join(', ') || 'Not identified in video details'}</dd></div>
         <div><dt>Published</dt><dd>{formatPublishedAt(selectedPodcast.publishedAt)}</dd></div>
         <div><dt>Channel</dt><dd>{selectedPodcast.channel || 'Not listed'}</dd></div>
+        <div className="podcast-detail-watch"><dt>Watch this video</dt><dd><a className="podcast-youtube-link" href={selectedPodcast.url} target="_blank" rel="noopener noreferrer" aria-label="Watch this video on YouTube" title="Watch this video on YouTube">
+          <svg className="podcast-youtube-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8Z"/><path fill="#fff" d="m9.6 15.6 6.3-3.6-6.3-3.6v7.2Z"/></svg>
+        </a></dd></div>
       </dl>
     </div>}
     {selectedPodcast && dictionaryLookup && createPortal(<aside className="reader-dictionary-popover" ref={dictionaryPopoverRef} role="dialog" aria-label={`Definition of ${dictionaryLookup.word}`} style={{ left: '50%', transform: 'translateX(-50%)', top: `${dictionaryLookup.position.top}px`, maxHeight: `${dictionaryLookup.position.maxHeight}px` }}>
