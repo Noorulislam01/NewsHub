@@ -11,10 +11,10 @@
 // `refresh` request bypasses the cache, and a keyword search gets its own shorter
 // cache key. The default cache window matches the three-hour channel monitor.
 import { withCors } from '../cors.mjs';
-import { buildPodcastCatalogue } from './podcast-catalogue.mjs';
-import { YouTubeError, enrichAndFilter, searchByKeyword, relevanceScore } from './podcast-discovery.mjs';
+import { buildPodcastCatalogue } from '../server/podcasts/podcast-catalogue.mjs';
+import { YouTubeError, enrichAndFilter, searchByKeyword, relevanceScore } from '../server/podcasts/podcast-discovery.mjs';
 import { PODCAST_CATEGORIES, PODCAST_DISCOVERY_IDS, PODCAST_INDUSTRIES, isPodcastOrInterview } from '../src/features/podcasts/podcastTaxonomy.js';
-import { podcastStoreEnabled, readPodcastCatalogue, savePodcastVideos } from './podcast-store.mjs';
+import { podcastStoreEnabled, readPodcastCatalogue, savePodcastVideos } from '../server/podcasts/podcast-store.mjs';
 
 function json(status, body, cache = 'no-store') {
   return new Response(JSON.stringify(body), {

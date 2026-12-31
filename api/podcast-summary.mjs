@@ -11,7 +11,7 @@
 // Results are cached by the client (keyed by video id + mode), so re-opening a
 // video does not spend AI tokens again.
 import { withCors } from '../cors.mjs';
-import { readPodcastAnalysis, savePodcastAnalysis } from './podcast-store.mjs';
+import { readPodcastAnalysis, savePodcastAnalysis } from '../server/podcasts/podcast-store.mjs';
 
 const json = (status, body) => new Response(JSON.stringify(body), {
   status,

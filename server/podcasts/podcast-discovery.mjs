@@ -8,7 +8,7 @@
 // channels.list and playlistItems.list cost 1 unit each. Discovery is therefore
 // keyed on a small number of search calls per request and enrichment is batched.
 
-import { PODCAST_CATEGORIES, PODCAST_CATEGORY_IDS, PODCAST_INDUSTRIES, PODCAST_INDUSTRY_IDS, classifyPodcastDimensions, classifyPodcastVideo, isPodcastOrInterview, parseIsoDuration } from '../src/features/podcasts/podcastTaxonomy.js';
+import { PODCAST_CATEGORIES, PODCAST_CATEGORY_IDS, PODCAST_INDUSTRIES, PODCAST_INDUSTRY_IDS, classifyPodcastDimensions, classifyPodcastVideo, isPodcastOrInterview, parseIsoDuration } from '../../src/features/podcasts/podcastTaxonomy.js';
 
 const SEARCH_ENDPOINT = 'https://www.googleapis.com/youtube/v3/search';
 const VIDEOS_ENDPOINT = 'https://www.googleapis.com/youtube/v3/videos';

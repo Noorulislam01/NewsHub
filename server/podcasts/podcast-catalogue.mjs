@@ -17,7 +17,7 @@ import {
   relevanceScore,
   searchByKeyword
 } from './podcast-discovery.mjs';
-import { PODCAST_CATEGORIES, PODCAST_DISCOVERY_IDS, PODCAST_INDUSTRIES, PODCAST_MIN_DURATION_SECONDS } from '../src/features/podcasts/podcastTaxonomy.js';
+import { PODCAST_CATEGORIES, PODCAST_DISCOVERY_IDS, PODCAST_INDUSTRIES, PODCAST_MIN_DURATION_SECONDS } from '../../src/features/podcasts/podcastTaxonomy.js';
 
 function intEnv(name, fallback, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
   const value = Number.parseInt(process.env[name] ?? '', 10);

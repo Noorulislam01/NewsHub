@@ -14,10 +14,10 @@
 // vercel.json are intentionally conservative because search.list is the expensive
 // YouTube endpoint and the daily quota is shared across the whole deployment.
 import { withCors } from '../cors.mjs';
-import { buildPodcastCatalogue, buildChannelFeed } from './podcast-catalogue.mjs';
-import { YouTubeError, fetchVideoDetails, mergeVideoDetails } from './podcast-discovery.mjs';
+import { buildPodcastCatalogue, buildChannelFeed } from '../server/podcasts/podcast-catalogue.mjs';
+import { YouTubeError, fetchVideoDetails, mergeVideoDetails } from '../server/podcasts/podcast-discovery.mjs';
 import { PODCAST_DISCOVERY_IDS } from '../src/features/podcasts/podcastTaxonomy.js';
-import { readMonitoredChannels, readPodcastCatalogue, savePodcastVideos } from './podcast-store.mjs';
+import { readMonitoredChannels, readPodcastCatalogue, savePodcastVideos } from '../server/podcasts/podcast-store.mjs';
 
 function json(status, body) {
   return new Response(JSON.stringify(body), {
