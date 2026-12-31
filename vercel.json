@@ -39,14 +39,6 @@
   "crons": [
     {
       "path": "/api/podcast-sync?mode=discovery",
-      "schedule": "0 */12 * * *"
-    },
-    {
-      "path": "/api/podcast-sync?mode=channels",
-      "schedule": "0 */3 * * *"
-    },
-    {
-      "path": "/api/podcast-sync?mode=metadata",
       "schedule": "0 6 * * *"
     }
   ]

@@ -13,7 +13,7 @@ npm run dev
 
 This starts the Vite UI preview at `http://localhost:5173`. The summary API is a Vercel Function, so use `npm run dev:vercel` for local summaries. Link the checkout to the Vercel project first if prompted, then pull the project’s development environment variables when the local function needs the Gemini key. Keep keys in local environment files or Vercel; never commit them.
 
-Copy `.env.example` to `.env.local` and fill in the Supabase project URL and publishable key to enable local account sign-in. Apply the SQL in `supabase/migrations/` to the Supabase project before connecting cloud-saved articles and preferences.
+Use `.env.local` for local development and `.env.production` for production settings. Both files are ignored by Git. Set the Supabase project URL and publishable key in the appropriate file to enable account sign-in. Apply the SQL in `supabase/migrations/` to the Supabase project before connecting cloud-saved articles and preferences.
 
 ## Production build
 
